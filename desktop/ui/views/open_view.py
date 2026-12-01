@@ -1,0 +1,186 @@
+"""Guided opening flow. Verification/decryption is not faked while v2 is pending."""
+
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from desktop.context import DesktopContext
+from desktop.ui.theme import named
+
+
+class OpenView(QWidget):
+    back_requested = Signal()
+    navigate_requested = Signal(str)
+
+    def __init__(self, context: DesktopContext, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.context = context
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26, 24, 26, 24)
+        root.setSpacing(14)
+        root.addWidget(named(QLabel("Open a Protected File"), "HeroTitle"))
+        intro = named(QLabel("Choose a protected file. Its signature and permissions will be verified automatically."), "MutedText")
+        intro.setWordWrap(True)
+        root.addWidget(intro)
+        self.progress_label = named(QLabel(), "SectionTitle")
+        root.addWidget(self.progress_label)
+        self.steps = QStackedWidget()
+        root.addWidget(self.steps, 1)
+        self._build_file_step()
+        self._build_access_step()
+        self._build_review_step()
+        controls = QHBoxLayout()
+        back_home = named(QPushButton("Back to Home"), "SecondaryButton")
+        back_home.clicked.connect(lambda _checked=False: self.back_requested.emit())
+        controls.addWidget(back_home)
+        controls.addStretch()
+        self.previous_button = named(QPushButton("Previous"), "SecondaryButton")
+        self.previous_button.clicked.connect(self.previous_step)
+        controls.addWidget(self.previous_button)
+        self.next_button = named(QPushButton("Next"), "PrimaryButton")
+        self.next_button.clicked.connect(self.next_step)
+        controls.addWidget(self.next_button)
+        root.addLayout(controls)
+        self.context.data_dir_changed.connect(self._on_data_dir_changed)
+        self.set_profiles([])
+        self._refresh()
+
+    def _panel(self, title: str, guidance: str) -> QVBoxLayout:
+        panel = named(QFrame(), "InfoPanel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(22, 22, 22, 22)
+        layout.setSpacing(14)
+        layout.addWidget(named(QLabel(title), "SectionTitle"))
+        note = named(QLabel(guidance), "MutedText")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.steps.addWidget(panel)
+        return layout
+
+    def _build_file_step(self) -> None:
+        layout = self._panel("Choose a protected file", "Select a Secure Document Vault container on your computer.")
+        row = QHBoxLayout()
+        self.source_input = QLineEdit()
+        self.source_input.setObjectName("OpenSourceInput")
+        self.source_input.setReadOnly(True)
+        self.source_input.setPlaceholderText("No protected file selected")
+        row.addWidget(self.source_input, 1)
+        browse = named(QPushButton("Browse..."), "SecondaryButton")
+        browse.clicked.connect(self.browse_source)
+        row.addWidget(browse)
+        layout.addLayout(row)
+        layout.addStretch()
+
+    def _build_access_step(self) -> None:
+        layout = self._panel(
+            "Choose your profile", "The system will check that this profile is allowed to open the container."
+        )
+        self.profile_combo = QComboBox()
+        self.profile_combo.setObjectName("OpenProfile")
+        self.profile_combo.currentIndexChanged.connect(self._refresh)
+        layout.addWidget(self.profile_combo)
+        self.profile_help = named(QLabel(), "MutedText")
+        self.profile_help.setWordWrap(True)
+        layout.addWidget(self.profile_help)
+        manage = named(QPushButton("Manage profiles"), "SecondaryButton")
+        manage.clicked.connect(lambda: self.navigate_requested.emit("keys"))
+        layout.addWidget(manage)
+        layout.addStretch()
+
+    def _build_review_step(self) -> None:
+        layout = self._panel("Verify and recover", "The original container will not be modified.")
+        self.review_label = named(QLabel(), "MutedText")
+        self.review_label.setWordWrap(True)
+        layout.addWidget(self.review_label)
+        row = QHBoxLayout()
+        self.output_input = QLineEdit()
+        self.output_input.setObjectName("OpenOutputInput")
+        self.output_input.setPlaceholderText("Choose where to save the recovered file")
+        self.output_input.setReadOnly(True)
+        row.addWidget(self.output_input, 1)
+        browse = named(QPushButton("Save As..."), "SecondaryButton")
+        browse.clicked.connect(self.browse_output)
+        row.addWidget(browse)
+        layout.addLayout(row)
+        notice = named(QLabel(
+            "Opening is not available in this preview. Automatic verification requires the new X25519 service."
+        ), "MutedText")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        self.open_button = named(QPushButton("Verify and Open File"), "PrimaryButton")
+        self.open_button.setObjectName("OpenFileAction")
+        self.open_button.setEnabled(False)
+        self.open_button.setToolTip("Requires the X25519 opening and signature-verification services")
+        layout.addWidget(self.open_button)
+        layout.addStretch()
+
+    def _on_data_dir_changed(self, _path: str) -> None:
+        self.set_profiles([])
+        self.go_to_step(0)
+
+    def set_profiles(self, profiles: list[str]) -> None:
+        names = sorted({str(name).strip() for name in profiles if str(name).strip()})
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.addItem("Select your profile", "")
+        for name in names:
+            self.profile_combo.addItem(name, name)
+        self.profile_combo.setCurrentIndex(0)
+        self.profile_combo.blockSignals(False)
+        self.profile_help.setText(
+            "Choose the profile that owns the required decryption key."
+            if names else "Profiles will become available when the new key service is connected."
+        )
+        self._refresh()
+
+    def set_source(self, path: str) -> None:
+        self.source_input.setText(str(path))
+        self._refresh()
+
+    def browse_source(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choose protected file", "", "Protected containers (*.json);;All files (*)")
+        if path:
+            self.set_source(path)
+
+    def browse_output(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Save recovered file")
+        if path:
+            self.output_input.setText(path)
+            self._refresh()
+
+    def go_to_step(self, index: int) -> None:
+        if not 0 <= index < self.steps.count():
+            raise ValueError("Unknown step")
+        self.steps.setCurrentIndex(index)
+        self._refresh()
+
+    def previous_step(self) -> None:
+        if self.steps.currentIndex() > 0:
+            self.go_to_step(self.steps.currentIndex() - 1)
+        else:
+            self.back_requested.emit()
+
+    def next_step(self) -> None:
+        if self.next_button.isEnabled() and self.steps.currentIndex() < 2:
+            self.go_to_step(self.steps.currentIndex() + 1)
+
+    @property
+    def current_step(self) -> int:
+        return self.steps.currentIndex()
+
+    def _refresh(self, *_args) -> None:
+        step = self.steps.currentIndex()
+        self.progress_label.setText(("Step 1 of 3 · Choose file", "Step 2 of 3 · Select profile", "Step 3 of 3 · Review")[step])
+        self.previous_button.setVisible(step > 0)
+        self.next_button.setVisible(step < 2)
+        valid_source = Path(self.source_input.text()).is_file() and self.source_input.text().lower().endswith(".json")
+        valid_profile = bool(self.profile_combo.currentData())
+        self.next_button.setEnabled(valid_source if step == 0 else valid_profile if step == 1 else False)
+        self.review_label.setText(
+            f"Protected file: {Path(self.source_input.text()).name or 'Not selected'}\n"
+            f"Profile: {self.profile_combo.currentData() or 'Not selected'}"
+        )

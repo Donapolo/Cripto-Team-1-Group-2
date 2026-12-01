@@ -1,13 +1,16 @@
-"""Home dashboard — real navigation, no fake cryptographic state."""
+"""User-centered landing page and guided flows; legacy tools remain separate."""
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from desktop.context import DesktopContext
 from desktop.ui.theme import COLORS, icon, named
+from desktop.ui.views.onboarding_view import OnboardingView
+from desktop.ui.views.open_view import OpenView
+from desktop.ui.views.protect_view import ProtectView
 
 
 class HomeView(QWidget):
@@ -16,9 +19,26 @@ class HomeView(QWidget):
     def __init__(self, context: DesktopContext, parent: QWidget | None = None):
         super().__init__(parent)
         self.context = context
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        self._stage_ids = {"home": 0, "onboarding": 1, "protect": 2, "open": 3}
+        self.stage_stack = QStackedWidget()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.stage_stack)
 
+        self.stage_stack.addWidget(self._build_landing())
+        self.onboarding_view = OnboardingView(context)
+        self.protect_view = ProtectView(context)
+        self.open_view = OpenView(context)
+        for view in (self.onboarding_view, self.protect_view, self.open_view):
+            self.stage_stack.addWidget(view)
+            view.navigate_requested.connect(self.navigate_requested.emit)
+        self.protect_view.back_requested.connect(lambda: self.show_stage("home"))
+        self.open_view.back_requested.connect(lambda: self.show_stage("home"))
+        context.data_dir_changed.connect(self.refresh_status)
+        self.refresh_status()
+        self.show_stage("home" if context.registry_exists else "onboarding")
+
+    def _build_landing(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -36,13 +56,12 @@ class HomeView(QWidget):
         eyebrow.setStyleSheet("color:#55B1FF; font-weight:700; font-size:11px;")
         title = named(QLabel("Your documents, under your control."), "HeroTitle")
         title.setWordWrap(True)
-        subtitle = QLabel(
-            "Encrypt, decrypt, and manage your keys in a local application. "
-            "Operations use the project's D2–D6 cryptographic engine.",
-        )
-        subtitle.setObjectName("HeroSubtitle")
+        subtitle = named(QLabel(
+            "Choose what you want to do. The app guides you through each step "
+            "and manages cryptographic details in the background."
+        ), "HeroSubtitle")
         subtitle.setWordWrap(True)
-        subtitle.setMaximumWidth(660)
+        subtitle.setMaximumWidth(650)
         left.addWidget(eyebrow)
         left.addWidget(title)
         left.addWidget(subtitle)
@@ -52,49 +71,38 @@ class HomeView(QWidget):
         hero_layout.addWidget(shield, 0, Qt.AlignmentFlag.AlignTop)
         layout.addWidget(hero)
 
-        section = named(QLabel("What would you like to do?"), "SectionTitle")
-        layout.addWidget(section)
-
+        layout.addWidget(named(QLabel("What would you like to do?"), "SectionTitle"))
         grid = QGridLayout()
         grid.setSpacing(16)
         actions = [
-            ("Encrypt document", "Protect a file and sign it for two or more recipients.", "lock", "crypto"),
-            ("Decrypt document", "Recover an authorized file after verifying its integrity.", "unlock", "crypto"),
-            ("Verify signatures", "Check a container's signature and signer authorization.", "signature", "signatures"),
-            ("Manage keys", "View your local keys and their lifecycle status.", "key", "keys"),
+            ("Protect a File", "Select a file and choose who may open it.", "lock", "protect"),
+            ("Open a Protected File", "Verify permissions and recover your document.", "unlock", "open"),
+            ("Security & Recovery", "Access your vault, profiles and backups.", "key", "keys"),
         ]
-        for index, (title_text, description, symbol, destination) in enumerate(actions):
-            card = self._card(title_text, description, symbol, destination)
-            grid.addWidget(card, index // 2, index % 2)
+        for index, (heading, detail, symbol, destination) in enumerate(actions):
+            grid.addWidget(self._card(heading, detail, symbol, destination), index // 2, index % 2)
         layout.addLayout(grid)
 
         panel = named(QFrame(), "InfoPanel")
         status_layout = QVBoxLayout(panel)
-        status_layout.setContentsMargins(20, 17, 20, 17)
-        status_layout.setSpacing(6)
-        status_title = QLabel("Local environment")
-        status_title.setStyleSheet("font-weight:700;")
-        self.status_label = QLabel()
-        self.status_label.setObjectName("MutedText")
+        status_layout.setContentsMargins(20, 18, 20, 18)
+        status_layout.setSpacing(7)
+        status_layout.addWidget(QLabel("Local vault"))
+        self.status_label = named(QLabel(), "MutedText")
         self.status_label.setWordWrap(True)
-        self.data_label = QLabel()
-        self.data_label.setObjectName("MutedText")
+        self.data_label = named(QLabel(), "MutedText")
         self.data_label.setWordWrap(True)
         self.data_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        status_layout.addWidget(status_title)
         status_layout.addWidget(self.status_label)
         status_layout.addWidget(self.data_label)
         layout.addWidget(panel)
-        layout.addStretch(1)
-
+        layout.addStretch()
         scroll.setWidget(content)
-        root.addWidget(scroll)
-        context.data_dir_changed.connect(self.refresh_status)
-        self.refresh_status()
+        return scroll
 
-    def _card(self, heading: str, description: str, symbol: str, page: str) -> QFrame:
+    def _card(self, heading: str, description: str, symbol: str, destination: str) -> QFrame:
         card = named(QFrame(), "ActionCard")
-        card.setMinimumHeight(185)
+        card.setMinimumHeight(192)
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         box = QVBoxLayout(card)
         box.setContentsMargins(20, 20, 20, 18)
@@ -109,19 +117,31 @@ class HomeView(QWidget):
         desc.setWordWrap(True)
         box.addWidget(desc)
         box.addStretch()
-        action = QPushButton("Open module")
-        action.setObjectName("PrimaryButton")
-        action.setCursor(Qt.CursorShape.PointingHandCursor)
-        action.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        action.clicked.connect(lambda _checked=False, destination=page: self.navigate_requested.emit(destination))
-        box.addWidget(action)
+        button = named(QPushButton("Get started"), "PrimaryButton")
+        button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        if destination in self._stage_ids:
+            button.clicked.connect(lambda _checked=False, stage=destination: self.show_stage(stage))
+        else:
+            button.clicked.connect(lambda _checked=False, page=destination: self.navigate_requested.emit(page))
+        box.addWidget(button)
         return card
 
+    @property
+    def current_stage(self) -> str:
+        index = self.stage_stack.currentIndex()
+        return next(key for key, value in self._stage_ids.items() if value == index)
+
+    def show_stage(self, stage: str) -> None:
+        if stage not in self._stage_ids:
+            raise ValueError("Unknown Home workflow")
+        self.stage_stack.setCurrentIndex(self._stage_ids[stage])
+
     def refresh_status(self, _path: str = "") -> None:
-        # File presence is not equivalent to integrity/authentication verification.
+        # File presence cannot establish that a registry is authentic/unlocked.
         self.status_label.setText(
-            "Local registry found (authenticity has not been verified)."
-            if self.context.registry_exists
-            else "No local registry found in this folder."
+            "Vault files found. Open Security & Recovery to authenticate."
+            if self.context.registry_exists else
+            "No vault registry found. Start with Create Vault to set up a local profile."
         )
-        self.data_label.setText(f"Configured folder: {self.context.data_dir}")
+        self.data_label.setText(f"Selected folder: {self.context.data_dir}")
+        self.onboarding_view.refresh()

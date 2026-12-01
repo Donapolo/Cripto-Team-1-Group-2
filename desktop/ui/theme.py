@@ -84,6 +84,11 @@ QLineEdit { background: #111923; border: 1px solid #405166; border-radius: 9px;
     padding: 10px; selection-background-color: #2587E9; }
 QLineEdit:focus { border-color: #2587E9; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }
+QComboBox { background: #111923; border: 1px solid #405166; border-radius: 9px;
+    padding: 9px; min-height: 20px; }
+QComboBox:focus { border-color: #2587E9; }
+QPushButton#PrimaryButton:disabled, QPushButton#SecondaryButton:disabled {
+    background: #1A2430; border: 1px solid #263343; color: #667789; }
 QMessageBox { background: #171F2A; }
 """
 
