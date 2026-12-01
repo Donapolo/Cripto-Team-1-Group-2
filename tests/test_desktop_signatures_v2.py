@@ -81,3 +81,58 @@ def test_verify_document_unexpected_error(signature_service, monkeypatch):
     
     assert result["status"] == "ERROR"
     assert "Unexpected error" in result["message"]
+
+
+# --- NUEVA PRUEBA DE INTEGRACIÓN (REAL D6 REGISTRY) ---
+import json
+from pathlib import Path
+from src.services.vault_service import VaultService
+
+def test_integration_signature_with_real_registry(tmp_path):
+    """
+    Integration test using a real VaultService, real D6 registry, 
+    real Ed25519 signatures, and real file encryption.
+    """
+    data_dir = tmp_path / "vault_data"
+    registry_pass = "SuperSecretRegistryPass"
+    
+    # 1. Setup real VaultService and create users
+    vault = VaultService(data_dir, registry_password=registry_pass)
+    vault.init_user("alice", password="AlicePass", algorithm="both")
+    vault.init_user("bob", password="BobPass", algorithm="both")
+    
+    # 2. Alice encrypts a file for Bob and herself
+    source_file = tmp_path / "doc.txt"
+    source_file.write_text("Confidential Data V2")
+    output_file = tmp_path / "doc.json"
+    
+    def password_provider(entry):
+        if entry["user_id"] == "alice":
+            return "AlicePass"
+        return "BobPass"
+        
+    vault.encrypt_file(
+        source=source_file, 
+        output=output_file, 
+        signer_user="alice", 
+        recipients=["alice", "bob"], 
+        password_provider=password_provider
+    )
+    
+    # 3. Read the real container
+    container = json.loads(output_file.read_text())
+    
+    # 4. Verify with SignatureService (Should be VALID)
+    sig_service = SignatureService(vault)
+    result = sig_service.verify_document(container)
+    assert result["status"] == "VALID"
+    
+    # 5. Revoke Alice's signing key
+    registry = vault.registry()
+    alice_signer = next(k for k in registry["keys"].values() if k["user_id"] == "alice" and k["algorithm"] == "Ed25519")
+    vault.revoke(alice_signer["key_id"], reason="Testing revocation")
+    
+    # 6. Verify again (Should be REJECTED because signer is revoked)
+    result_revoked = sig_service.verify_document(container)
+    assert result_revoked["status"] == "REJECTED"
+    assert "Signer Rejected" in result_revoked["message"]
