@@ -25,7 +25,7 @@ def test_first_run_guides_user_to_setup_without_claiming_authentication(window):
     home = window._pages["home"]
     assert isinstance(home, HomeView)
     assert home.current_stage == "onboarding"
-    assert "No registry" in home.status_label.text()
+    assert "No vault registry found" in home.status_label.text()
     home.onboarding_view.primary_button.click()
     assert window.current_page == "keys"
 
