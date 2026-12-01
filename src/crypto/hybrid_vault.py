@@ -1,46 +1,47 @@
+import hashlib
+import json
 import os
 from collections.abc import Mapping
-from typing import Union, List, Dict
+from typing import Any, Dict, List, Union
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from ecies import decrypt as ecies_decrypt
-from coincurve import PublicKey as CoincurvePublicKey
 
 try:
     from src.crypto.aad_builder import (
-        build_metadata,
-        build_aad,
-        aad_from_container,
-        validate_container,
-        ContainerFormatError,
-        signer_id_from_ed25519_public_key,
         NONCE_SIZE,
         TAG_SIZE,
+        build_metadata,
+        signer_id_from_ed25519_public_key,
     )
-    from src.crypto.key_manager import ECIESKeyManager
-    from src.crypto.signature_manager import (
-        sign_container,
-        verify_container,
-        public_key_from_private,
-        SignatureVerificationError,
+    from src.crypto.signature_manager import public_key_from_private
+    from src.crypto.x25519_envelope import (
+        X25519_KEY_SIZE_BYTES,
+        unwrap_dek_x25519,
+        wrap_dek_x25519,
     )
 except ModuleNotFoundError:
     from aad_builder import (
-        build_metadata,
-        build_aad,
-        aad_from_container,
-        validate_container,
-        ContainerFormatError,
-        signer_id_from_ed25519_public_key,
         NONCE_SIZE,
         TAG_SIZE,
+        build_metadata,
+        signer_id_from_ed25519_public_key,
     )
-    from key_manager import ECIESKeyManager
-    from signature_manager import (
-        sign_container,
-        verify_container,
-        public_key_from_private,
-        SignatureVerificationError,
+    from signature_manager import public_key_from_private
+    from x25519_envelope import (
+        X25519_KEY_SIZE_BYTES,
+        unwrap_dek_x25519,
+        wrap_dek_x25519,
     )
+
+V2_VERSION = 2
+V2_KEM = "X25519-HKDF-SHA256"
+V2_CIPHER = "AES-256-GCM"
+V2_AAD_DOMAIN = b"vault-v2-aad"
+V2_SIG_DOMAIN = b"vault-v2-signature"
 
 
 class IntegrityError(RuntimeError, ValueError):
@@ -48,16 +49,108 @@ class IntegrityError(RuntimeError, ValueError):
     pass
 
 
-def _ensure_compressed_public_key(pub_key_hex: str) -> str:
-    """Normalizes any secp256k1 public key to 33-byte compressed hex."""
-    clean_hex = pub_key_hex.removeprefix("0x")
+def is_v2_container(container: Any) -> bool:
+    """Return True if the container dictionary uses the v2 X25519 format."""
+    return isinstance(container, dict) and container.get("version") == V2_VERSION
+
+
+def _normalize_x25519_public_key(pub_key_hex: str) -> str:
+    """Validates and normalizes a 32-byte X25519 public key to lowercase hex."""
+    if not isinstance(pub_key_hex, str) or not pub_key_hex:
+        raise ValueError("X25519 public key must be a non-empty hex string.")
+    clean_hex = pub_key_hex.removeprefix("0x").lower()
     raw = bytes.fromhex(clean_hex)
-    if len(raw) == 33 and raw[0] in (2, 3):
-        return clean_hex
-    if len(raw) == 64:
-        raw = b"\x04" + raw
-    pk = CoincurvePublicKey(raw)
-    return pk.format(compressed=True).hex()
+    if len(raw) != X25519_KEY_SIZE_BYTES:
+        raise ValueError(f"X25519 public key must be {X25519_KEY_SIZE_BYTES} bytes.")
+    return clean_hex
+
+
+def _x25519_key_id(pub_key_hex: str) -> str:
+    """Derives a deterministic SHA-256 key_id from an X25519 public key."""
+    return hashlib.sha256(bytes.fromhex(pub_key_hex)).hexdigest()
+
+
+def _canonical_json_bytes(obj: Any) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _build_aad_v2(metadata: dict, recipients: list[dict]) -> bytes:
+    payload = {
+        "version": V2_VERSION,
+        "kem": V2_KEM,
+        "cipher": V2_CIPHER,
+        "metadata": metadata,
+        "recipients": recipients,
+    }
+    return V2_AAD_DOMAIN + b"\x00" + _canonical_json_bytes(payload)
+
+
+def _v2_signing_payload(container: dict) -> bytes:
+    body = {
+        "version": container["version"],
+        "kem": container["kem"],
+        "cipher": container["cipher"],
+        "metadata": container["metadata"],
+        "recipients": container["recipients"],
+        "nonce": container["nonce"],
+        "ciphertext": container["ciphertext"],
+        "tag": container["tag"],
+        "signer_id": container["signer_id"],
+    }
+    return V2_SIG_DOMAIN + b"\x00" + _canonical_json_bytes(body)
+
+
+def validate_v2_container(container: dict) -> None:
+    if not isinstance(container, dict) or container.get("version") != V2_VERSION:
+        raise IntegrityError("Invalid or unsupported container version (expected v2).")
+    required = (
+        "version",
+        "kem",
+        "cipher",
+        "metadata",
+        "recipients",
+        "nonce",
+        "ciphertext",
+        "tag",
+        "signer_id",
+        "signature",
+    )
+    for field in required:
+        if field not in container:
+            raise IntegrityError(f"Missing required v2 container field: '{field}'.")
+    if container["kem"] != V2_KEM or container["cipher"] != V2_CIPHER:
+        raise IntegrityError("Unsupported v2 container cryptographic parameters.")
+    if not isinstance(container["recipients"], list) or len(container["recipients"]) < 2:
+        raise IntegrityError("v2 container must contain at least 2 recipients.")
+    if not isinstance(container["signer_id"], str) or not container["signer_id"]:
+        raise IntegrityError("Missing signer_id in v2 container.")
+    if not isinstance(container["signature"], str) or not container["signature"]:
+        raise IntegrityError("Missing signature in v2 container.")
+
+
+def _sign_v2_container(container_body: dict, signing_private_key: str) -> dict:
+    priv_bytes = bytes.fromhex(signing_private_key.removeprefix("0x"))
+    priv_key = Ed25519PrivateKey.from_private_bytes(priv_bytes)
+    pub_bytes = priv_key.public_key().public_bytes_raw()
+    signer_id = signer_id_from_ed25519_public_key(pub_bytes)
+
+    container = dict(container_body)
+    container["signer_id"] = signer_id
+    signature = priv_key.sign(_v2_signing_payload(container))
+    container["signature"] = signature.hex()
+    return container
+
+
+def verify_v2_container(container: dict, trusted_public_key_hex: str) -> None:
+    """Verify the Ed25519 signature of a v2 container."""
+    validate_v2_container(container)
+    try:
+        pub_bytes = bytes.fromhex(trusted_public_key_hex.removeprefix("0x"))
+        pub_key = Ed25519PublicKey.from_public_bytes(pub_bytes)
+        sig_bytes = bytes.fromhex(container["signature"])
+        pub_key.verify(sig_bytes, _v2_signing_payload(container))
+    except Exception as exc:
+        raise IntegrityError("Signature verification failed. Container rejected.") from exc
 
 
 class HybridVault:
@@ -74,25 +167,16 @@ class HybridVault:
         registry=None,
         now=None,
     ) -> dict:
-        """
-        Encrypt and sign a D5 container. A sender's Ed25519 signing private key
-        is REQUIRED: unsigned containers must never be produced.
-
-        Encryption follows the existing D3 pipeline:
-1. Generates a fresh 256-bit AES-GCM Data Encryption Key (DEK).
-2. Encapsulates the DEK for each recipient via ECIESKeyManager (secp256k1).
-3. Constructs canonical metadata and builds AAD binding both metadata and recipients.
-4. Encrypts the plaintext with AES-256-GCM.
-5. Signs the ciphertext and security-relevant metadata before returning the container.
-        """
+        """Encrypt and sign a v2 container using X25519 + HKDF-SHA256 + AES-256-GCM + Ed25519."""
         if not isinstance(file_bytes, (bytes, bytearray)):
             raise TypeError("file_bytes must be raw bytes or bytearray.")
 
-        # Normalize recipients to a mapping {user_id: public_key_hex}
         recipients_map: Dict[str, str] = {}
+        explicit_key_ids: Dict[str, str] = {}
+
         if isinstance(recipients, dict):
             for uid, pk in recipients.items():
-                recipients_map[uid] = _ensure_compressed_public_key(pk)
+                recipients_map[uid] = _normalize_x25519_public_key(pk)
         elif isinstance(recipients, list):
             for entry in recipients:
                 if not isinstance(entry, dict) or "id" not in entry or "public_key" not in entry:
@@ -100,56 +184,62 @@ class HybridVault:
                 recipient_id = entry["id"]
                 if recipient_id in recipients_map:
                     raise ValueError(f"Duplicate recipient identifier detected: '{recipient_id}'.")
-                recipients_map[recipient_id] = _ensure_compressed_public_key(entry["public_key"])
+                recipients_map[recipient_id] = _normalize_x25519_public_key(entry["public_key"])
+                if entry.get("key_id"):
+                    explicit_key_ids[recipient_id] = entry["key_id"]
         else:
             raise TypeError("recipients must be a dictionary or a list of dictionaries.")
 
-        # Security requirement: Enforce multi-recipient encryption (minimum 2 recipients)
         if len(recipients_map) < 2:
             raise ValueError("Encryption requires at least 2 distinct authorized recipients.")
 
         _validate_lifecycle_for_encrypt(
             registry,
             recipients_map,
+            explicit_key_ids,
             signing_private_key,
             now=now,
         )
 
-        # Step 1: Generate a single-use 256-bit DEK using the OS CSPRNG
         dek = os.urandom(cls.DEK_SIZE_BYTES)
 
-        # Step 2: Encapsulate DEK for all recipients using ECIESKeyManager
-        recipient_entries = ECIESKeyManager.encrypt_dek_for_recipients(dek, recipients_map)
+        recipient_entries: list[dict] = []
+        for uid in sorted(recipients_map.keys()):
+            pub_hex = recipients_map[uid]
+            envelope = wrap_dek_x25519(dek, bytes.fromhex(pub_hex))
+            recipient_entries.append(
+                {
+                    "id": uid,
+                    "key_id": explicit_key_ids.get(uid, _x25519_key_id(pub_hex)),
+                    "ephemeral_public_key": envelope["ephemeral_public_key"],
+                    "wrap_nonce": envelope["wrap_nonce"],
+                    "wrapped_dek": envelope["wrapped_dek"],
+                }
+            )
 
-        # Step 3: Construct metadata according to aad_builder schema
         metadata = build_metadata(filename=filename)
+        aad_bytes = _build_aad_v2(metadata, recipient_entries)
 
-        # Step 4: Generate canonical AAD binding metadata and recipient entries
-        aad_bytes = build_aad(metadata, recipient_entries)
-
-        # Step 5: Perform AES-256-GCM authenticated encryption
         nonce = os.urandom(NONCE_SIZE)
-        aesgcm = AESGCM(dek)
-        ciphertext_with_tag = aesgcm.encrypt(nonce, bytes(file_bytes), aad_bytes)
-
-        # Step 6: Separate ciphertext and GHASH authentication tag
+        ciphertext_with_tag = AESGCM(dek).encrypt(nonce, bytes(file_bytes), aad_bytes)
         ciphertext = ciphertext_with_tag[:-TAG_SIZE]
         tag = ciphertext_with_tag[-TAG_SIZE:]
 
-        # Step 7 (D5): sign the canonical ciphertext, recipients, nonce,
-        # tag and metadata; sign_container also validates the resulting JSON.
-        # No unsigned D3 container is returned as a fallback.
-        return sign_container(
-            metadata=metadata,
-            recipients=recipient_entries,
-            nonce=nonce,
-            ciphertext=ciphertext,
-            tag=tag,
-            private_key_hex=signing_private_key,
-        )
+        container_body = {
+            "version": V2_VERSION,
+            "kem": V2_KEM,
+            "cipher": V2_CIPHER,
+            "metadata": metadata,
+            "recipients": recipient_entries,
+            "nonce": nonce.hex(),
+            "ciphertext": ciphertext.hex(),
+            "tag": tag.hex(),
+        }
+        return _sign_v2_container(container_body, signing_private_key)
 
 
 encrypt_hybrid = HybridVault.encrypt_hybrid
+encrypt_hybrid_v2 = HybridVault.encrypt_hybrid
 
 
 def decrypt_hybrid(
@@ -162,26 +252,9 @@ def decrypt_hybrid(
     now=None,
     recovery: bool = False,
 ) -> bytes:
-    """
-    Decrypt D5 ONLY after authenticating the sender's signature.
+    """Decrypt a v2 (X25519) container ONLY after authenticating the Ed25519 signature."""
+    validate_v2_container(container)
 
-    trusted_signers: a registry provisioned independently of the container,
-        mapping Ed25519 signer_id (SHA-256 fingerprint) to trusted public-key hex.
-        Never build this registry from data supplied by the container.
-
-    FAIL-CLOSED ORDER (D5):
-1. Validate the structure (missing signature is rejected).
-2. Resolve the signer's identity in the trusted registry.
-3. Cryptographically verify the ENTIRE signed D5 payload.
-4. Only then look up the recipient, unwrap the DEK and decrypt with AES-GCM.
-    """
-    try:
-        validate_container(container)
-    except ContainerFormatError as exc:
-        raise IntegrityError("Invalid or unsigned D5 container.") from exc
-
-    # The public key must come from an OUT-OF-BAND trust source (the caller),
-    # never from the document or an attacker-supplied key list.
     if not isinstance(trusted_signers, Mapping) or not trusted_signers:
         raise IntegrityError("A non-empty trusted signer registry is required.")
 
@@ -189,10 +262,7 @@ def decrypt_hybrid(
     if not isinstance(trusted_public_key, str):
         raise IntegrityError("Unknown or untrusted document signer.")
 
-    try:
-        verify_container(container, trusted_public_key)
-    except (SignatureVerificationError, ContainerFormatError, ValueError) as exc:
-        raise IntegrityError("Signature verification failed. Container rejected.") from exc
+    verify_v2_container(container, trusted_public_key)
 
     _validate_lifecycle_for_decrypt(
         registry,
@@ -202,119 +272,38 @@ def decrypt_hybrid(
         recovery=recovery,
     )
 
-    # Nothing that unwraps the DEK or decrypts is allowed above this line.
-    recipient_entry = None
-    for rec in container["recipients"]:
-        if rec["id"] == user_id:
-            recipient_entry = rec
-            break
-
-    if not recipient_entry:
+    recipient_entry = next(
+        (rec for rec in container["recipients"] if rec.get("id") == user_id),
+        None,
+    )
+    if recipient_entry is None:
         raise ValueError(
             f"Access denied: User '{user_id}' is not authorized for this container."
         )
 
     try:
-        enc_dek_bytes = bytes.fromhex(recipient_entry["encrypted_key"])
-        dek = ecies_decrypt(private_key, enc_dek_bytes)
-    except Exception as e:
+        priv_bytes = bytes.fromhex(private_key.removeprefix("0x"))
+        dek = unwrap_dek_x25519(priv_bytes, recipient_entry)
+    except Exception as exc:
         raise ValueError(
             "Decryption error: Incorrect private key or corrupted container."
-        ) from e
+        ) from exc
 
-    aad_data = aad_from_container(container)
-
+    aad_data = _build_aad_v2(container["metadata"], container["recipients"])
     nonce = bytes.fromhex(container["nonce"])
     ciphertext = bytes.fromhex(container["ciphertext"])
     tag = bytes.fromhex(container["tag"])
-    ciphertext_with_tag = ciphertext + tag
 
-    aesgcm = AESGCM(dek)
     try:
-        plaintext = aesgcm.decrypt(nonce, ciphertext_with_tag, aad_data)
-    except Exception as e:
+        return AESGCM(dek).decrypt(nonce, ciphertext + tag, aad_data)
+    except Exception as exc:
         raise IntegrityError(
             "Integrity failure: The file or metadata has been tampered with."
-        ) from e
-
-    return plaintext
+        ) from exc
 
 
-def decrypt_hybrid_with_keystore(
-    container: dict,
-    user_id: str,
-    keystore_path: str,
-    *,
-    trusted_signers: Mapping[str, str],
-    expected_key_id: str = None,
-    registry=None,
-    now=None,
-    recovery: bool = False,
-) -> bytes:
-    """
-    D6 Integration: Fail-fast authentication before password prompt.
-    """
-    # 1. Validar la estructura del contenedor
-    try:
-        validate_container(container)
-    except ContainerFormatError as exc:
-        raise IntegrityError("Invalid or unsigned D5 container.") from exc
-
-    # 2. Verificar la firma ANTES de pedir la contraseña
-    if not isinstance(trusted_signers, Mapping) or not trusted_signers:
-        raise IntegrityError("A non-empty trusted signer registry is required.")
-
-    trusted_public_key = trusted_signers.get(container.get("signer_id"))
-    if not isinstance(trusted_public_key, str):
-        raise IntegrityError("Unknown or untrusted document signer.")
-
-    try:
-        verify_container(container, trusted_public_key)
-    except (SignatureVerificationError, ContainerFormatError, ValueError) as exc:
-        raise IntegrityError("Signature verification failed. Container rejected.") from exc
-
-    # 3. Extraer el key_id esperado directamente del contenedor validado
-    container_key_id = None
-    for rec in container.get("recipients", []):
-        if rec.get("id") == user_id:
-            container_key_id = rec.get("key_id")
-            break
-
-    if not container_key_id:
-        raise ValueError(f"Access denied: User '{user_id}' is not authorized for this container.")
-
-    # Si el usuario pasó un expected_key_id manual, verificar que coincida
-    if expected_key_id is not None and expected_key_id != container_key_id:
-        raise ValueError("Provided expected_key_id does not match the container's recipient key_id.")
-
-    _validate_lifecycle_for_decrypt(
-        registry,
-        container,
-        user_id,
-        container_key_id,
-        now=now,
-        recovery=recovery,
-    )
-
-    # 4. Al final, pedir contraseña y cargar la llave asegurando que sea la correcta
-    try:
-        private_key = ECIESKeyManager.load_private_key_from_keystore(
-            keystore_path, expected_key_id=container_key_id
-        )
-
-        # 5. Descifrar
-        return decrypt_hybrid(
-            container=container,
-            user_id=user_id,
-            private_key=private_key,
-            trusted_signers=trusted_signers,
-            registry=registry,
-            now=now,
-            recovery=recovery,
-        )
-    finally:
-        if "private_key" in locals():
-            del private_key
+decrypt_hybrid_v2 = decrypt_hybrid
+decrypt_container = decrypt_hybrid
 
 
 def _extract_recipient_key_id(container: dict, user_id: str) -> str:
@@ -331,19 +320,21 @@ def _extract_recipient_key_id(container: dict, user_id: str) -> str:
 def _validate_lifecycle_for_encrypt(
     registry,
     recipients_map: Dict[str, str],
+    explicit_key_ids: Dict[str, str],
     signing_private_key: str,
     now=None,
 ) -> None:
-    """Validate recipient and signer key states against the lifecycle registry."""
+    """Validate X25519 recipients and Ed25519 signer against the lifecycle registry."""
     if registry is None:
         return
     try:
-        from src.crypto.key_lifecycle import check_key_usable, _id_de_publica
+        from src.crypto.key_lifecycle import check_key_usable
     except ModuleNotFoundError:
-        from key_lifecycle import check_key_usable, _id_de_publica
+        from key_lifecycle import check_key_usable
 
     for recipient_id, pub_hex in recipients_map.items():
-        entry = check_key_usable(registry, _id_de_publica(pub_hex), "encrypt_to", now=now)
+        key_id = explicit_key_ids.get(recipient_id, _x25519_key_id(pub_hex))
+        entry = check_key_usable(registry, key_id, "encrypt_to", now=now)
         if entry.get("user_id") != recipient_id:
             raise ValueError(f"Recipient key does not belong to user '{recipient_id}'.")
 
