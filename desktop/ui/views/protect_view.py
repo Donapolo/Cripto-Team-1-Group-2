@@ -1,0 +1,208 @@
+"""Guided file-protection flow (UI only until X25519 v2 is integrated).
+
+No cryptographic work is simulated here. A backend connector will be added after
+Jonathan and Yuki publish the agreed service APIs.
+"""
+
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from desktop.context import DesktopContext
+from desktop.ui.theme import named
+
+
+class ProtectView(QWidget):
+    back_requested = Signal()
+    navigate_requested = Signal(str)
+
+    def __init__(self, context: DesktopContext, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.context = context
+        self.steps = QStackedWidget()
+        self._profiles: list[str] = []
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26, 24, 26, 24)
+        root.setSpacing(14)
+        root.addWidget(named(QLabel("Protect a File"), "HeroTitle"))
+        subtitle = named(QLabel("A simple, guided process. Signing and protection will be automatic."), "MutedText")
+        subtitle.setWordWrap(True)
+        root.addWidget(subtitle)
+        self.progress_label = named(QLabel("Step 1 of 3 · Select a file"), "SectionTitle")
+        root.addWidget(self.progress_label)
+        root.addWidget(self.steps, 1)
+        self._build_file_step()
+        self._build_recipients_step()
+        self._build_review_step()
+
+        nav = QHBoxLayout()
+        self.cancel_button = named(QPushButton("Back to Home"), "SecondaryButton")
+        self.cancel_button.clicked.connect(lambda _checked=False: self.back_requested.emit())
+        nav.addWidget(self.cancel_button)
+        nav.addStretch(1)
+        self.previous_button = named(QPushButton("Previous"), "SecondaryButton")
+        self.previous_button.clicked.connect(self.previous_step)
+        nav.addWidget(self.previous_button)
+        self.next_button = named(QPushButton("Next"), "PrimaryButton")
+        self.next_button.clicked.connect(self.next_step)
+        nav.addWidget(self.next_button)
+        root.addLayout(nav)
+        self.context.data_dir_changed.connect(self._on_data_dir_changed)
+        self._refresh()
+
+    def _panel(self, heading: str, guidance: str) -> QVBoxLayout:
+        panel = named(QFrame(), "InfoPanel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(22, 22, 22, 22)
+        layout.setSpacing(14)
+        layout.addWidget(named(QLabel(heading), "SectionTitle"))
+        note = named(QLabel(guidance), "MutedText")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.steps.addWidget(panel)
+        return layout
+
+    def _build_file_step(self) -> None:
+        layout = self._panel("Choose the document", "Select the local file you want to protect. Your original file will not be modified.")
+        row = QHBoxLayout()
+        self.source_input = QLineEdit()
+        self.source_input.setObjectName("ProtectSourceInput")
+        self.source_input.setPlaceholderText("No file selected")
+        self.source_input.setReadOnly(True)
+        row.addWidget(self.source_input, 1)
+        browse = named(QPushButton("Browse..."), "SecondaryButton")
+        browse.clicked.connect(self.browse_source)
+        row.addWidget(browse)
+        layout.addLayout(row)
+        layout.addStretch()
+
+    def _build_recipients_step(self) -> None:
+        layout = self._panel(
+            "Choose who can open this file",
+            "The owner and at least one other profile must be different. Algorithms and Key IDs are managed automatically.",
+        )
+        layout.addWidget(QLabel("Your profile"))
+        self.owner_combo = QComboBox()
+        self.owner_combo.setObjectName("ProtectOwner")
+        self.owner_combo.currentIndexChanged.connect(self._refresh)
+        layout.addWidget(self.owner_combo)
+        layout.addWidget(QLabel("Share with"))
+        self.recipient_combo = QComboBox()
+        self.recipient_combo.setObjectName("ProtectRecipient")
+        self.recipient_combo.currentIndexChanged.connect(self._refresh)
+        layout.addWidget(self.recipient_combo)
+        self.profile_help = named(QLabel("Profiles will be available after the new key service is connected."), "MutedText")
+        self.profile_help.setWordWrap(True)
+        layout.addWidget(self.profile_help)
+        manage = named(QPushButton("Manage profiles"), "SecondaryButton")
+        manage.clicked.connect(lambda: self.navigate_requested.emit("keys"))
+        layout.addWidget(manage)
+        layout.addStretch()
+
+    def _build_review_step(self) -> None:
+        layout = self._panel("Review and protect", "Review the file and authorized profiles before protecting it.")
+        self.review_label = named(QLabel(), "MutedText")
+        self.review_label.setWordWrap(True)
+        layout.addWidget(self.review_label)
+        row = QHBoxLayout()
+        self.output_input = QLineEdit()
+        self.output_input.setObjectName("ProtectOutputInput")
+        self.output_input.setPlaceholderText("Choose a protected file destination")
+        self.output_input.setReadOnly(True)
+        row.addWidget(self.output_input, 1)
+        browse = named(QPushButton("Save As..."), "SecondaryButton")
+        browse.clicked.connect(self.browse_output)
+        row.addWidget(browse)
+        layout.addLayout(row)
+        self.availability_note = named(QLabel(
+            "Protection is not available in this preview. The new X25519 service must be integrated first."
+        ), "MutedText")
+        self.availability_note.setWordWrap(True)
+        layout.addWidget(self.availability_note)
+        self.protect_button = named(QPushButton("Protect File"), "PrimaryButton")
+        self.protect_button.setObjectName("ProtectFileAction")
+        self.protect_button.setEnabled(False)
+        self.protect_button.setToolTip("Requires the new X25519 encryption and signing services")
+        layout.addWidget(self.protect_button)
+        layout.addStretch()
+
+    def _on_data_dir_changed(self, _path: str) -> None:
+        self.set_profiles([])
+        self.go_to_step(0)
+
+    def set_profiles(self, profiles: list[str]) -> None:
+        """UI adapter for the future KeyService; does not read private keys."""
+        names = sorted({str(name).strip() for name in profiles if str(name).strip()})
+        self._profiles = names
+        for combo in (self.owner_combo, self.recipient_combo):
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("Select a profile", "")
+            for name in names:
+                combo.addItem(name, name)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+        self.profile_help.setText(
+            "Select your profile and one different recipient."
+            if names else "No profiles available here yet. Open Security & Recovery to create or unlock profiles."
+        )
+        self._refresh()
+
+    def set_source(self, path: str) -> None:
+        self.source_input.setText(str(path))
+        self._refresh()
+
+    def browse_source(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choose document to protect")
+        if path:
+            self.set_source(path)
+
+    def browse_output(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save protected file", "protected-file.sdv.json", "Protected container (*.json)"
+        )
+        if path:
+            self.output_input.setText(path)
+            self._refresh()
+
+    def go_to_step(self, index: int) -> None:
+        if not 0 <= index < self.steps.count():
+            raise ValueError("Unknown step")
+        self.steps.setCurrentIndex(index)
+        self._refresh()
+
+    def previous_step(self) -> None:
+        if self.steps.currentIndex() > 0:
+            self.go_to_step(self.steps.currentIndex() - 1)
+        else:
+            self.back_requested.emit()
+
+    def next_step(self) -> None:
+        if self.next_button.isEnabled() and self.steps.currentIndex() < 2:
+            self.go_to_step(self.steps.currentIndex() + 1)
+
+    @property
+    def current_step(self) -> int:
+        return self.steps.currentIndex()
+
+    def _refresh(self, *_args) -> None:
+        step = self.steps.currentIndex()
+        self.progress_label.setText((
+            "Step 1 of 3 · Select a file",
+            "Step 2 of 3 · Choose recipients",
+            "Step 3 of 3 · Review",
+        )[step])
+        self.previous_button.setVisible(step > 0)
+        self.next_button.setVisible(step < 2)
+        valid_source = Path(self.source_input.text()).is_file()
+        valid_recipients = bool(self.owner_combo.currentData()) and bool(self.recipient_combo.currentData()) and self.owner_combo.currentData() != self.recipient_combo.currentData()
+        self.next_button.setEnabled(valid_source if step == 0 else valid_recipients if step == 1 else False)
+        self.review_label.setText(
+            f"File: {Path(self.source_input.text()).name or 'Not selected'}\n"
+            f"Owner: {self.owner_combo.currentData() or 'Not selected'}\n"
+            f"Recipient: {self.recipient_combo.currentData() or 'Not selected'}"
+        )

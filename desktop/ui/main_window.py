@@ -1,4 +1,4 @@
-"""Main window and navigation contract for the four team members.
+"""Main window, guided Home and backward-compatible advanced navigation.
 
 Future views must be QWidget subclasses with the constructor:
     def __init__(self, context: DesktopContext, parent: QWidget | None = None)
@@ -92,6 +92,7 @@ class MainWindow(QMainWindow):
         self._page_indices: dict[str, int] = {}
         self._nav_buttons: dict[str, QPushButton] = {}
         self._pages: dict[str, QWidget] = {}
+        self._advanced_buttons: list[QPushButton] = []
 
         root = QWidget()
         root.setObjectName("AppRoot")
@@ -147,10 +148,17 @@ class MainWindow(QMainWindow):
         layout.addSpacing(4)
 
         for page_id, label, symbol, _subtitle in NAVIGATION:
+            if page_id == "documents":
+                self.advanced_toggle = QPushButton("Advanced tools · Legacy")
+                self.advanced_toggle.setObjectName("SecondaryButton")
+                self.advanced_toggle.setCheckable(True)
+                self.advanced_toggle.setChecked(False)
+                self.advanced_toggle.clicked.connect(self._toggle_advanced)
+                layout.addWidget(self.advanced_toggle)
             if page_id == "settings":
                 layout.addStretch(1)
                 layout.addSpacing(12)
-            button = QPushButton(label)
+            button = QPushButton("Security & Recovery" if page_id == "keys" else label)
             button.setObjectName("NavigationButton")
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -160,12 +168,19 @@ class MainWindow(QMainWindow):
             button.clicked.connect(lambda _checked=False, name=page_id: self.navigate(name))
             layout.addWidget(button)
             self._nav_buttons[page_id] = button
+            if page_id in {"documents", "crypto", "signatures"}:
+                self._advanced_buttons.append(button)
+                button.setVisible(False)
 
         footnote = QLabel("D2–D6  ·  Local application")
         footnote.setObjectName("MutedText")
         footnote.setStyleSheet("font-size:11px;")
         layout.addWidget(footnote)
         return bar
+
+    def _toggle_advanced(self, checked: bool) -> None:
+        for button in self._advanced_buttons:
+            button.setVisible(checked)
 
     def _install_views(self) -> None:
         for page_id, label, _symbol, _subtitle in NAVIGATION:
@@ -207,6 +222,13 @@ class MainWindow(QMainWindow):
         if page_id not in self._page_indices:
             raise ValueError(f"Unknown navigation page: {page_id}")
         self.stack.setCurrentIndex(self._page_indices[page_id])
+        if page_id in {"documents", "crypto", "signatures"} and not self.advanced_toggle.isChecked():
+            self.advanced_toggle.setChecked(True)
+            self._toggle_advanced(True)
+        if page_id == "home":
+            home = self._pages.get("home")
+            if isinstance(home, HomeView):
+                home.show_stage("home" if self.context.registry_exists else "onboarding")
         for key, button in self._nav_buttons.items():
             button.setChecked(key == page_id)
         for key, label, _symbol, subtitle in NAVIGATION:
