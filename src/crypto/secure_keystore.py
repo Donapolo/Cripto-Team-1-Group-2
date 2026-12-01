@@ -1,8 +1,8 @@
 """Secure Keystore module for D6 (Key Management).
 
 Provides password-based encryption (Scrypt + AES-256-GCM), structured serialization,
-cryptographic key-identity binding, and fail-closed authentication for secp256k1 and
-Ed25519 private keys at rest.
+cryptographic key-identity binding, and fail-closed authentication for X25519,
+secp256k1 (legacy) and Ed25519 private keys at rest.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
@@ -43,6 +43,7 @@ MAX_SCRYPT_P = 16
 MAX_SCRYPT_MEMORY_BYTES = 256 * 1024 * 1024  # 256 MiB ceiling (128 * N * r)
 
 ALLOWED_ALGORITHMS = {
+    "X25519": "decryption",
     "secp256k1": "decryption",
     "Ed25519": "signing",
 }
@@ -121,6 +122,17 @@ def _derive_key_id_from_private_bytes(raw_private_key: bytes, algorithm: str) ->
             priv_obj = ed25519.Ed25519PrivateKey.from_private_bytes(raw_private_key)
         except ValueError as exc:
             raise KeystoreError("Invalid Ed25519 private key bytes.") from exc
+        pub_bytes = priv_obj.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        return hashlib.sha256(pub_bytes).hexdigest()
+
+    if algorithm == "X25519":
+        try:
+            priv_obj = x25519.X25519PrivateKey.from_private_bytes(raw_private_key)
+        except ValueError as exc:
+            raise KeystoreError("Invalid X25519 private key bytes.") from exc
         pub_bytes = priv_obj.public_key().public_bytes(
             encoding=serialization.Encoding.Raw,
             format=serialization.PublicFormat.Raw,

@@ -7,7 +7,8 @@ Estados: active, retired (rotada), revoked. "Expirada" se calcula con expires_at
 - active:  se puede todo.
 - retired / expirada: NO cifra ni firma cosas nuevas, pero sigue descifrando/verificando lo viejo.
 - revoked: nada, salvo descifrar con recovery=True (para recuperar documentos viejos).
-secp256k1 -> encrypt_to, decrypt | Ed25519 -> sign, verify
+X25519 (nuevo) y secp256k1 (legado) -> encrypt_to, decrypt | Ed25519 -> sign, verify
+Las llaves secp256k1 se conservan para leer documentos viejos; no se borran ni se convierten.
 
 Integridad: el archivo lleva un MAC (HMAC-SHA256) con una llave derivada de una contrasena
 del registro (registry_password). Si alguien edita el JSON a mano (por ejemplo, volver a
@@ -27,15 +28,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, x25519
 
 try:
     from src.crypto.secure_keystore import KeystoreError, create_keystore
 except ModuleNotFoundError:
     from secure_keystore import KeystoreError, create_keystore
 
-PROPOSITOS = {"secp256k1": {"encrypt_to", "decrypt"}, "Ed25519": {"sign", "verify"}}
-USO = {"secp256k1": "decryption", "Ed25519": "signing"}
+PROPOSITOS = {"X25519": {"encrypt_to", "decrypt"}, "secp256k1": {"encrypt_to", "decrypt"},
+              "Ed25519": {"sign", "verify"}}
+USO = {"X25519": "decryption", "secp256k1": "decryption", "Ed25519": "signing"}
+CIFRADO = {"X25519", "secp256k1"}  # llaves para recibir documentos
 NUEVOS = {"encrypt_to", "sign"}  # propositos que crean material nuevo
 CAMPOS = {"key_id", "user_id", "algorithm", "public_key", "status", "created_at",
           "expires_at", "changed_at", "reason", "keystore_file"}
@@ -61,6 +64,11 @@ def generate_key_material(algorithm):
             serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
     elif algorithm == "Ed25519":
         priv = ed25519.Ed25519PrivateKey.generate()
+        priv_hex = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                      serialization.NoEncryption()).hex()
+        pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    elif algorithm == "X25519":
+        priv = x25519.X25519PrivateKey.generate()
         priv_hex = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                                       serialization.NoEncryption()).hex()
         pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
@@ -261,7 +269,7 @@ def handle_compromise(registry_path, key_id, reason, password, keystore_dir, *, 
                                  keystore_dir, validity_days, ahora, kdf_options)
         nuevos.append(ruta)
     _guardar(registry, registry_path, registry_password, nuevos)
-    if entrada["algorithm"] == "secp256k1":
+    if entrada["algorithm"] in CIFRADO:
         pasos = ["Re-encrypt the affected documents to the replacement key (decrypt with recovery=True).",
                  "Tell senders to stop encrypting to the revoked key."]
     else:
