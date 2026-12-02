@@ -153,3 +153,32 @@ def test_verify_document_malformed_container(signature_service, monkeypatch):
     assert result["status"] == "REJECTED"
     assert "Invalid document format" in result["message"]
     assert "Missing signature field" in result["message"]
+def test_sign_container_success(signature_service, monkeypatch):
+    """Test that the service can successfully sign a container using the registry."""
+    # Mock the underlying cryptographic signing function
+    expected_result = {"signer_id": "mock_signer", "signature": "mock_sig"}
+    monkeypatch.setattr("src.services.signature_service.sign_container_with_registry", 
+                        lambda *args, **kwargs: expected_result)
+    
+    # Dummy payload to sign
+    metadata = {"version": 1}
+    recipients = []
+    nonce = b"nonce"
+    ciphertext = b"cipher"
+    tag = b"tag"
+    priv_key = "dummy_private_key_hex"
+    
+    result = signature_service.sign_container(metadata, recipients, nonce, ciphertext, tag, priv_key)
+    
+    assert result == expected_result
+    signature_service.vault_service.registry.assert_called_once()
+
+def test_sign_container_revoked_signer(signature_service, monkeypatch):
+    """Test that signing fails if the D6 registry rejects the signer (e.g., revoked key)."""
+    def raise_revoked(*args, **kwargs):
+        raise KeyLifecycleError("Key is revoked.")
+        
+    monkeypatch.setattr("src.services.signature_service.sign_container_with_registry", raise_revoked)
+    
+    with pytest.raises(KeyLifecycleError, match="Signing rejected by D6 policy: Key is revoked."):
+        signature_service.sign_container({}, [], b"", b"", b"", "dummy_key")
