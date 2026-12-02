@@ -46,6 +46,7 @@ class OpenView(QWidget):
         controls.addWidget(self.next_button)
         root.addLayout(controls)
         self.context.data_dir_changed.connect(self._on_data_dir_changed)
+        self.context.active_profile_changed.connect(self._on_active_profile_changed)
         self.set_profiles([])
         self._refresh()
 
@@ -81,7 +82,7 @@ class OpenView(QWidget):
         )
         self.profile_combo = QComboBox()
         self.profile_combo.setObjectName("OpenProfile")
-        self.profile_combo.currentIndexChanged.connect(self._refresh)
+        self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
         layout.addWidget(self.profile_combo)
         self.profile_help = named(QLabel(), "MutedText")
         self.profile_help.setWordWrap(True)
@@ -122,18 +123,32 @@ class OpenView(QWidget):
         self.set_profiles([])
         self.go_to_step(0)
 
-    def set_profiles(self, profiles: list[str]) -> None:
+    def _on_profile_changed(self, *_args) -> None:
+        self.context.select_profile(self.profile_combo.currentData())
+        self._refresh()
+
+    def _on_active_profile_changed(self, profile: str) -> None:
+        if profile and self.profile_combo.findData(profile) >= 0:
+            self.profile_combo.setCurrentIndex(self.profile_combo.findData(profile))
+        self._refresh()
+
+    def set_profiles(self, profiles: list[str], *, preserve_selection: bool = False,
+                     error_message: str = "") -> None:
         names = sorted({str(name).strip() for name in profiles if str(name).strip()})
+        previous = self.profile_combo.currentData() if preserve_selection else ""
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         self.profile_combo.addItem("Select your profile", "")
         for name in names:
             self.profile_combo.addItem(name, name)
-        self.profile_combo.setCurrentIndex(0)
+        preferred = previous or self.context.active_profile
+        target = self.profile_combo.findData(preferred) if preferred else -1
+        self.profile_combo.setCurrentIndex(target if target >= 0 else 0)
         self.profile_combo.blockSignals(False)
         self.profile_help.setText(
-            "Choose the profile that owns the required decryption key."
-            if names else "Profiles will become available when the new key service is connected."
+            error_message if error_message else
+            "Select a profile with an existing X25519 key. Access to this particular file will be checked when opening it."
+            if names else "Unlock your vault in Security & Recovery to load profiles."
         )
         self._refresh()
 

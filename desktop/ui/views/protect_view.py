@@ -25,6 +25,7 @@ class ProtectView(QWidget):
         self.context = context
         self.steps = QStackedWidget()
         self._profiles: list[str] = []
+        self._recipient_profiles: list[str] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 24, 26, 24)
         root.setSpacing(14)
@@ -52,6 +53,7 @@ class ProtectView(QWidget):
         nav.addWidget(self.next_button)
         root.addLayout(nav)
         self.context.data_dir_changed.connect(self._on_data_dir_changed)
+        self.context.active_profile_changed.connect(self._on_active_profile_changed)
         self._refresh()
 
     def _panel(self, heading: str, guidance: str) -> QVBoxLayout:
@@ -88,7 +90,7 @@ class ProtectView(QWidget):
         layout.addWidget(QLabel("Your profile"))
         self.owner_combo = QComboBox()
         self.owner_combo.setObjectName("ProtectOwner")
-        self.owner_combo.currentIndexChanged.connect(self._refresh)
+        self.owner_combo.currentIndexChanged.connect(self._on_owner_changed)
         layout.addWidget(self.owner_combo)
         layout.addWidget(QLabel("Share with"))
         self.recipient_combo = QComboBox()
@@ -134,21 +136,40 @@ class ProtectView(QWidget):
         self.set_profiles([])
         self.go_to_step(0)
 
-    def set_profiles(self, profiles: list[str]) -> None:
-        """UI adapter for the future KeyService; does not read private keys."""
+    def _on_owner_changed(self, *_args) -> None:
+        self.context.select_profile(self.owner_combo.currentData())
+        self._refresh()
+
+    def _on_active_profile_changed(self, profile: str) -> None:
+        if profile and self.owner_combo.findData(profile) >= 0:
+            self.owner_combo.setCurrentIndex(self.owner_combo.findData(profile))
+        self._refresh()
+
+    def set_profiles(self, profiles: list[str], *, recipient_profiles: list[str] | None = None,
+                     preserve_selection: bool = False, error_message: str = "") -> None:
+        """Receive authenticated, non-secret names from the profile bridge."""
         names = sorted({str(name).strip() for name in profiles if str(name).strip()})
         self._profiles = names
+        receivers = sorted({str(name).strip() for name in
+                            (recipient_profiles if recipient_profiles is not None else profiles)
+                            if str(name).strip()})
+        self._recipient_profiles = receivers
+        previous_owner = self.owner_combo.currentData() if preserve_selection else ""
+        previous_recipient = self.recipient_combo.currentData() if preserve_selection else ""
         for combo in (self.owner_combo, self.recipient_combo):
             combo.blockSignals(True)
             combo.clear()
             combo.addItem("Select a profile", "")
-            for name in names:
+            for name in (names if combo is self.owner_combo else receivers):
                 combo.addItem(name, name)
-            combo.setCurrentIndex(0)
+            wanted = (previous_owner or self.context.active_profile) if combo is self.owner_combo else previous_recipient
+            target = combo.findData(wanted) if wanted else -1
+            combo.setCurrentIndex(target if target >= 0 else 0)
             combo.blockSignals(False)
         self.profile_help.setText(
-            "Select your profile and one different recipient."
-            if names else "No profiles available here yet. Open Security & Recovery to create or unlock profiles."
+            error_message if error_message else
+            "Select your profile and a different recipient. Signing keys are required only for the owner."
+            if names else "Unlock your vault in Security & Recovery to load available profiles."
         )
         self._refresh()
 
@@ -199,7 +220,10 @@ class ProtectView(QWidget):
         self.previous_button.setVisible(step > 0)
         self.next_button.setVisible(step < 2)
         valid_source = Path(self.source_input.text()).is_file()
-        valid_recipients = bool(self.owner_combo.currentData()) and bool(self.recipient_combo.currentData()) and self.owner_combo.currentData() != self.recipient_combo.currentData()
+        owner = self.owner_combo.currentData()
+        recipient = self.recipient_combo.currentData()
+        valid_recipients = (owner in self._profiles and recipient in self._recipient_profiles
+                            and bool(owner) and bool(recipient) and owner != recipient)
         self.next_button.setEnabled(valid_source if step == 0 else valid_recipients if step == 1 else False)
         self.review_label.setText(
             f"File: {Path(self.source_input.text()).name or 'Not selected'}\n"

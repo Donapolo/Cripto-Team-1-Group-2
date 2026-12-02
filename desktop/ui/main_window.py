@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from desktop.context import DesktopContext
+from desktop.profile_selection import guided_profiles
 from desktop.ui.theme import COLORS, icon, named
 from desktop.ui.views.home_view import HomeView
 from desktop.ui.views.settings_view import SettingsView
@@ -124,6 +125,13 @@ class MainWindow(QMainWindow):
         horizontal.addWidget(right, 1)
 
         self._install_views()
+        self.context.profiles_changed.connect(self._sync_guided_profiles)
+        self.context.vault_lock_requested.connect(self._clear_guided_profiles)
+        self.context.data_dir_changed.connect(self._clear_guided_profiles)
+        home = self._pages.get("home")
+        if isinstance(home, HomeView):
+            home.stage_changed.connect(self._on_home_stage_changed)
+        self._sync_guided_profiles()
         self.navigate("home")
 
     def _make_sidebar(self) -> QFrame:
@@ -194,9 +202,66 @@ class MainWindow(QMainWindow):
             self._page_indices[page_id] = self.stack.addWidget(view)
             self._pages[page_id] = view
 
+        # Yuki's KeysView emits after successful unlock, create, rotate,
+        # revoke and restore; passwords never go through these signals.
+        keys_page = self._pages.get("keys")
+        if keys_page is not None and hasattr(keys_page, "operation_completed"):
+            keys_page.operation_completed.connect(self._on_key_operation_completed)
+
         documents_page = self._pages.get("documents")
         if documents_page is not None and hasattr(documents_page, "send_to_crypto"):
             documents_page.send_to_crypto.connect(self._on_send_to_crypto)
+
+    def _on_key_operation_completed(self, _operation: str, _result: object) -> None:
+        self.context.profiles_changed.emit()
+
+    def _on_home_stage_changed(self, stage: str) -> None:
+        if stage in {"protect", "open"}:
+            self._sync_guided_profiles()
+
+    def _clear_guided_profiles(self, *_args) -> None:
+        self.context.select_profile(None)
+        home = self._pages.get("home")
+        if isinstance(home, HomeView):
+            home.protect_view.set_profiles([])
+            home.open_view.set_profiles([])
+
+    def _sync_guided_profiles(self) -> None:
+        """Bridge authenticated KeyService names into non-secret UI controls.
+
+        No registry passwords are copied to DesktopContext or a wizard.
+        KeysView._keys() is Yuki's existing *transient* KeyService factory;
+        this integration does not change his service or view files.
+        """
+        home = self._pages.get("home")
+        keys_page = self._pages.get("keys")
+        if not isinstance(home, HomeView):
+            return
+        if not getattr(keys_page, "unlocked", False):
+            self._clear_guided_profiles()
+            return
+        try:
+            # Read the authenticated registry fresh; a stale in-memory table is
+            # not enough to authorize candidate profiles after a key change.
+            key_service = keys_page._keys()
+            entries = keys_page._service.list_keys()
+            choices = guided_profiles(key_service, entries)
+        except Exception:
+            self._clear_guided_profiles()
+            warning = "Unable to load authenticated profiles. Check the vault in Security & Recovery."
+            home.protect_view.set_profiles([], error_message=warning)
+            home.open_view.set_profiles([], error_message=warning)
+            return
+        home.protect_view.set_profiles(
+            list(choices.protect), recipient_profiles=list(choices.recipients),
+            preserve_selection=True
+        )
+        home.open_view.set_profiles(list(choices.open), preserve_selection=True)
+        # If the previously selected profile is now revoked / unavailable,
+        # remove the shared non-secret preference as well.
+        if (self.context.active_profile and
+                self.context.active_profile not in set(choices.protect) | set(choices.open)):
+            self.context.select_profile(None)
 
     def _on_send_to_crypto(self, path: object) -> None:
         self.navigate("crypto")
@@ -226,6 +291,7 @@ class MainWindow(QMainWindow):
             self.advanced_toggle.setChecked(True)
             self._toggle_advanced(True)
         if page_id == "home":
+            self._sync_guided_profiles()
             home = self._pages.get("home")
             if isinstance(home, HomeView):
                 home.show_stage("home" if self.context.registry_exists else "onboarding")
