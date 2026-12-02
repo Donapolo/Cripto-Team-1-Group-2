@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 from src.services.signature_service import SignatureService
 from src.crypto.key_lifecycle import KeyLifecycleError
 from src.crypto.signature_manager import SignatureVerificationError
+from src.crypto.aad_builder import ContainerFormatError
 
 @pytest.fixture
 def mock_vault_service():
@@ -136,3 +137,19 @@ def test_integration_signature_with_real_registry(tmp_path):
     result_revoked = sig_service.verify_document(container)
     assert result_revoked["status"] == "REJECTED"
     assert "Signer Rejected" in result_revoked["message"]
+
+    from src.crypto.aad_builder import ContainerFormatError
+
+def test_verify_document_malformed_container(signature_service, monkeypatch):
+    """Test that a malformed container returns a REJECTED status, not a generic ERROR."""
+    def raise_malformed(*args, **kwargs):
+        raise ContainerFormatError("Missing signature field")
+        
+    monkeypatch.setattr("src.services.signature_service.verify_container_with_registry", raise_malformed)
+    
+    fake_container = {"bad": "data"}
+    result = signature_service.verify_document(fake_container)
+    
+    assert result["status"] == "REJECTED"
+    assert "Invalid document format" in result["message"]
+    assert "Missing signature field" in result["message"]

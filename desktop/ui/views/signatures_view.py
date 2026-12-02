@@ -1,4 +1,5 @@
 import json
+import html  # <-- NEW IMPORT
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QPushButton, QLabel, 
     QFileDialog, QTextEdit, QMessageBox
@@ -61,7 +62,6 @@ class SignaturesView(QWidget):
             return
 
         try:
-            # We use the password dialog to unlock the vault if needed
             from desktop.ui.dialogs.password_dialog import ask_password
             password = ask_password(self, title="Registry Password", message="Enter the Vault password to verify:")
             if password is None:
@@ -70,19 +70,22 @@ class SignaturesView(QWidget):
             vault_service = self.context.make_service(password)
             signature_service = SignatureService(vault_service)
             
-            # Call the service
             result = signature_service.verify_document(self.container_data)
             
-            # Display result based on status
             color = "green" if result["status"] == "VALID" else ("red" if result["status"] == "REJECTED" else "orange")
             icon = "✅" if result["status"] == "VALID" else ("❌" if result["status"] == "REJECTED" else "⚠")
             
-            html = f"""
+            # SECURITY FIX: Escape dynamic text to prevent HTML injection
+            safe_signer_id = html.escape(str(result['signer_id']))
+            safe_message = html.escape(str(result['message']))
+            
+            html_content = f"""
                 <h3 style='color: {color};'>{icon} {result['status']}</h3>
-                <p><b>Signer ID:</b> {result['signer_id']}</p>
-                <p><b>Details:</b> {result['message']}</p>
+                <p><b>Signer ID:</b> {safe_signer_id}</p>
+                <p><b>Details:</b> {safe_message}</p>
             """
-            self.txt_results.setHtml(html)
+            self.txt_results.setHtml(html_content)
 
         except Exception as e:
-            self.txt_results.setHtml(f"<h3 style='color: red;'>Error</h3><p>{str(e)}</p>")
+            safe_error = html.escape(str(e))
+            self.txt_results.setHtml(f"<h3 style='color: red;'>Error</h3><p>{safe_error}</p>")
