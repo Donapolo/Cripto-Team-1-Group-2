@@ -13,6 +13,9 @@ from PySide6.QtWidgets import (
 )
 
 from desktop.context import DesktopContext
+from desktop.file_selection import (
+    check_output_target, check_protect_source, suggested_protected_name,
+)
 from desktop.ui.theme import named
 
 
@@ -80,6 +83,9 @@ class ProtectView(QWidget):
         browse.clicked.connect(self.browse_source)
         row.addWidget(browse)
         layout.addLayout(row)
+        self.file_status_label = named(QLabel(), "MutedText")
+        self.file_status_label.setWordWrap(True)
+        layout.addWidget(self.file_status_label)
         layout.addStretch()
 
     def _build_recipients_step(self) -> None:
@@ -120,6 +126,9 @@ class ProtectView(QWidget):
         browse.clicked.connect(self.browse_output)
         row.addWidget(browse)
         layout.addLayout(row)
+        self.output_status_label = named(QLabel(), "MutedText")
+        self.output_status_label.setWordWrap(True)
+        layout.addWidget(self.output_status_label)
         self.availability_note = named(QLabel(
             "Protection is not available in this preview. The new X25519 service must be integrated first."
         ), "MutedText")
@@ -183,8 +192,10 @@ class ProtectView(QWidget):
             self.set_source(path)
 
     def browse_output(self) -> None:
+        source = Path(self.source_input.text())
+        proposal = source.with_name(suggested_protected_name(source)) if source.is_file() else Path("protected-file.json")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save protected file", "protected-file.sdv.json", "Protected container (*.json)"
+            self, "Save protected file", str(proposal), "SDV protected file (*.json)"
         )
         if path:
             self.output_input.setText(path)
@@ -219,7 +230,14 @@ class ProtectView(QWidget):
         )[step])
         self.previous_button.setVisible(step > 0)
         self.next_button.setVisible(step < 2)
-        valid_source = Path(self.source_input.text()).is_file()
+        source_check = check_protect_source(self.source_input.text(), self.context.data_dir)
+        valid_source = source_check.ok
+        self.file_status_label.setText(source_check.message)
+        output_check = check_output_target(
+            self.output_input.text(), self.context.data_dir,
+            source_path=self.source_input.text(), protected=True,
+        )
+        self.output_status_label.setText(output_check.message)
         owner = self.owner_combo.currentData()
         recipient = self.recipient_combo.currentData()
         valid_recipients = (owner in self._profiles and recipient in self._recipient_profiles

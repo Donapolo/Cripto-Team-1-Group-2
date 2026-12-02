@@ -12,6 +12,8 @@ pytest.importorskip("PySide6")
 from desktop.app import create_window
 from desktop.context import DesktopContext
 from desktop.ui.views.home_view import HomeView
+from src.crypto.aad_builder import build_container, build_metadata
+import json
 
 
 @pytest.fixture
@@ -68,7 +70,7 @@ def test_protect_wizard_rejects_missing_file_and_same_recipient(window, tmp_path
     assert view.current_step == 2
     assert not view.protect_button.isEnabled()  # Explicitly waiting on X25519 service.
     assert "not available" in view.availability_note.text().lower()
-    assert not (tmp_path / "document.sdv.json").exists()
+    assert not (tmp_path / "document.json").exists()
 
 
 def test_open_wizard_requires_existing_json_and_a_profile(window, tmp_path):
@@ -77,7 +79,13 @@ def test_open_wizard_requires_existing_json_and_a_profile(window, tmp_path):
     view.set_source(str(tmp_path / "missing.json"))
     assert not view.next_button.isEnabled()
     source = tmp_path / "protected.sdv.json"
-    source.write_text("{}", encoding="utf-8")
+    example = build_container(
+        build_metadata("document.pdf"),
+        [{"id": "alice", "encrypted_key": "aa11"}],
+        nonce=b"\x01" * 12, ciphertext=b"encrypted", tag=b"\x02" * 16,
+        signature=b"\x03" * 64, signer_id="a" * 64,
+    )
+    source.write_text(json.dumps(example), encoding="utf-8")
     view.set_source(str(source))
     assert view.next_button.isEnabled()
     view.next_step()
@@ -108,3 +116,25 @@ def test_non_secret_profile_choice_is_reset_when_vault_folder_changes(tmp_path):
     context.set_data_dir(tmp_path / "two")
     assert context.active_profile == ""
     assert signals == ["alice", ""]
+
+
+def test_open_wizard_rejects_keystore_and_empty_json_before_next(window, tmp_path):
+    view = window._pages["home"].open_view
+    empty = tmp_path / "alice_ed25519.json"
+    empty.write_text("{}", encoding="utf-8")
+    view.go_to_step(0)
+    view.set_source(str(empty))
+    assert not view.next_button.isEnabled()
+    assert "Invalid or unsupported" in view.file_status_label.text()
+
+
+def test_protect_wizard_refuses_files_inside_vault_data_dir(window, tmp_path):
+    view = window._pages["home"].protect_view
+    key_dir = window.context.data_dir / "keystores"
+    key_dir.mkdir(parents=True, exist_ok=True)
+    secret = key_dir / "alice_ed25519.json"
+    secret.write_text("{}", encoding="utf-8")
+    view.go_to_step(0)
+    view.set_source(str(secret))
+    assert not view.next_button.isEnabled()
+    assert "Vault data folder" in view.file_status_label.text()
