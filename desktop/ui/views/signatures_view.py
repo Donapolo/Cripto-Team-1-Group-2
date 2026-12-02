@@ -1,11 +1,10 @@
 import json
+import html  # <-- NEW IMPORT
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QPushButton, QLabel, 
     QFileDialog, QTextEdit, QMessageBox
 )
-from desktop.ui.dialogs.password_dialog import ask_password
-from src.crypto.signature_manager import verify_container_with_registry, SignatureVerificationError
-from src.crypto.key_lifecycle import KeyLifecycleError
+from src.services.signature_service import SignatureService
 
 class SignaturesView(QWidget):
     def __init__(self, context, parent=None):
@@ -17,18 +16,22 @@ class SignaturesView(QWidget):
     def init_ui(self):
         layout = QVBoxLayout(self)
         
-        title = QLabel("Signature & D6 Registry Verification")
+        title = QLabel("Document Signature Verification")
         title.setStyleSheet("font-size: 18px; font-weight: bold; margin-bottom: 10px;")
         layout.addWidget(title)
 
-        self.btn_load = QPushButton("1. Load D5 Container (.json)")
+        info = QLabel("Load a protected document to verify its authenticity and signer status.")
+        info.setWordWrap(True)
+        layout.addWidget(info)
+
+        self.btn_load = QPushButton("1. Load Protected Document (.json)")
         self.btn_load.clicked.connect(self.load_container)
         layout.addWidget(self.btn_load)
 
-        self.lbl_file_status = QLabel("No container loaded.")
+        self.lbl_file_status = QLabel("No document loaded.")
         layout.addWidget(self.lbl_file_status)
 
-        self.btn_verify = QPushButton("2. Verify Signature & D6 Status")
+        self.btn_verify = QPushButton("2. Verify Signature & Status")
         self.btn_verify.setEnabled(False)
         self.btn_verify.clicked.connect(self.verify_signature)
         layout.addWidget(self.btn_verify)
@@ -39,7 +42,7 @@ class SignaturesView(QWidget):
         layout.addWidget(self.txt_results)
 
     def load_container(self):
-        file_path, _ = QFileDialog.getOpenFileName(self, "Open D5 Container", "", "JSON Files (*.json)")
+        file_path, _ = QFileDialog.getOpenFileName(self, "Open Container", "", "JSON Files (*.json)")
         if not file_path:
             return
         try:
@@ -48,7 +51,7 @@ class SignaturesView(QWidget):
             self.lbl_file_status.setText(f"Loaded: {file_path.split('/')[-1]}")
             self.btn_verify.setEnabled(True)
             self.txt_results.clear()
-            self.txt_results.append("Container loaded successfully. Ready to verify.")
+            self.txt_results.append("Document loaded. Ready to verify.")
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to load file:\n{str(e)}")
             self.container_data = None
@@ -58,46 +61,31 @@ class SignaturesView(QWidget):
         if not self.container_data:
             return
 
-        password = ask_password(
-            self, 
-            title="Registry Password", 
-            message="Enter the password to unlock the D6 Registry and check the signer's status:"
-        )
-        
-        if password is None:
-            return
-
         try:
-            service = self.context.make_service(password)
-            registry = service.registry()
+            from desktop.ui.dialogs.password_dialog import ask_password
+            password = ask_password(self, title="Registry Password", message="Enter the Vault password to verify:")
+            if password is None:
+                return
+                
+            vault_service = self.context.make_service(password)
+            signature_service = SignatureService(vault_service)
             
-            verify_container_with_registry(registry, self.container_data)
+            result = signature_service.verify_document(self.container_data)
             
-            signer_id = self.container_data.get("signer_id", "Unknown")
-            self.txt_results.setHtml(f"""
-                <h3 style='color: green;'>✅ Signature Valid</h3>
-                <p><b>Signer ID:</b> {signer_id}</p>
-                <p>The signature is authentic and the signer is authorized in the D6 registry.</p>
-            """)
-        except KeyLifecycleError as e:
-            msg = str(e)
-            if "integrity check failed" in msg.lower() or "wrong password" in msg.lower():
-                title = "❌ Registry Unlock Failed"
-                desc = "Incorrect registry password or file was modified."
-            else:
-                title = "❌ Signer Rejected (D6 Policy)"
-                desc = "The signer key may be revoked or expired."
+            color = "green" if result["status"] == "VALID" else ("red" if result["status"] == "REJECTED" else "orange")
+            icon = "✅" if result["status"] == "VALID" else ("❌" if result["status"] == "REJECTED" else "⚠")
             
-            self.txt_results.setHtml(f"""
-                <h3 style='color: red;'>{title}</h3>
-                <p><b>Reason:</b> {msg}</p>
-                <p>{desc}</p>
-            """)
-        except SignatureVerificationError as e:
-            self.txt_results.setHtml(f"""
-                <h3 style='color: red;'>❌ Invalid Signature</h3>
-                <p><b>Reason:</b> {str(e)}</p>
-                <p>The document has been tampered with or forged.</p>
-            """)
+            # SECURITY FIX: Escape dynamic text to prevent HTML injection
+            safe_signer_id = html.escape(str(result['signer_id']))
+            safe_message = html.escape(str(result['message']))
+            
+            html_content = f"""
+                <h3 style='color: {color};'>{icon} {result['status']}</h3>
+                <p><b>Signer ID:</b> {safe_signer_id}</p>
+                <p><b>Details:</b> {safe_message}</p>
+            """
+            self.txt_results.setHtml(html_content)
+
         except Exception as e:
-            self.txt_results.setHtml(f"<h3 style='color: orange;'>⚠ Error</h3><p>{str(e)}</p>")
+            safe_error = html.escape(str(e))
+            self.txt_results.setHtml(f"<h3 style='color: red;'>Error</h3><p>{safe_error}</p>")
