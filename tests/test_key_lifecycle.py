@@ -176,8 +176,9 @@ def test_invalid_inputs_leave_no_files(env):
 # ---- uso real: las reglas se aplican al cifrar/descifrar con hybrid_vault ----
 
 def _escenario(env):
-    """Alice y Bob (secp256k1) + un firmante Ed25519, todos registrados."""
-    alice, bob = gen(env, user="alice"), gen(env, user="bob")
+    """Alice y Bob (X25519) + un firmante Ed25519, todos registrados."""
+    alice = gen(env, user="alice", algo="X25519")
+    bob = gen(env, user="bob", algo="X25519")
     firmante = gen(env, user="sender", algo="Ed25519")
     firma_priv = decrypt_private_key(
         load_keystore(env[1] / firmante["keystore_file"]), PASSWORD, expected_usage="signing")
@@ -185,8 +186,6 @@ def _escenario(env):
 
 
 def test_real_encryption_respects_key_status(env):
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
     from src.crypto.key_lifecycle import encrypt_with_registry
 
     alice, bob, firmante, firma_priv = _escenario(env)
@@ -210,12 +209,10 @@ def test_real_encryption_respects_key_status(env):
                               {"alice": bob["public_key"], "bob": alice["public_key"]}, firma_priv, now=T0)
     with pytest.raises(KeyLifecycleError, match="Unknown"):
         encrypt_with_registry(registry, b"x", "a.txt",
-                              {"alice": alice["public_key"], "eve": "02" + "11" * 32}, firma_priv, now=T0)
+                              {"alice": alice["public_key"], "eve": "11" * 32}, firma_priv, now=T0)
 
 
 def test_real_decryption_respects_key_status_and_signers(env, monkeypatch):
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
     from src.crypto.hybrid_vault import IntegrityError
     from src.crypto.key_lifecycle import decrypt_with_registry, encrypt_with_registry
 

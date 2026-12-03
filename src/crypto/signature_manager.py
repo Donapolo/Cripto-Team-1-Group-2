@@ -107,43 +107,18 @@ def sign_container(metadata, recipients, nonce, ciphertext, tag, private_key_hex
 
 def verify_container(container, public_key_hex):
     """Verifica el contenedor ANTES de descifrar. Lanza excepcion si falla, no regresa False."""
-    # 1) estructura (incluye que exista signature y signer_id)
     validate_container(container)
 
-    # 2) la llave publica debe ser la del firmante declarado
     publica = leer_hex(public_key_hex, "public_key", KEY_SIZE)
     if signer_id_from_ed25519_public_key(publica) != container["signer_id"]:
         raise SignatureVerificationError("la llave publica no corresponde al signer_id")
 
-    # 3) rearmar el payload desde el contenedor y verificar
     payload = signing_payload_from_container(container)
     firma = leer_hex(container["signature"], "signature", SIGNATURE_SIZE)
     verify_payload(public_key_hex, payload, firma)
 
 
-def main():
-    from src.crypto.aad_builder import build_metadata, build_recipient_entry
-
-    par = generate_key_pair()
-    metadata = build_metadata("demo.pdf")
-    recipients = [build_recipient_entry("alice", "ab" * 40), build_recipient_entry("bob", "cd" * 40)]
-    contenedor = sign_container(metadata, recipients, b"\x01" * 12, b"cifrado", b"\x02" * 16,
-                                par["private_key"])
-    verify_container(contenedor, par["public_key"])
-    print("Firma valida. signer_id:", contenedor["signer_id"])
-
-    contenedor["ciphertext"] = "00" + contenedor["ciphertext"][2:]
-    try:
-        verify_container(contenedor, par["public_key"])
-    except SignatureVerificationError as e:
-        print("Contenedor alterado rechazado:", e)
-
-
-if __name__ == "__main__":
-    main()
-# D6: Policy-aware entry points. The primitives above are deliberately preserved
-# for D5 interoperability and pure mathematical signature tests. Applications
-# MUST use these wrappers with an authenticated D6 registry.
+# D6: Policy-aware entry points.
 
 def _registered_signer_from_private(registry, private_key_hex, *, now=None):
     """Resolve and authorize the Ed25519 signer before using its private key."""
@@ -179,9 +154,49 @@ def sign_container_with_registry(registry, metadata, recipients, nonce,
 
 
 def verify_container_with_registry(registry, container, *, now=None):
-    """Validate D5 format and D6 signer status before cryptographic verification."""
+    """Validate D5 or v2 format and D6 signer status before cryptographic verification."""
+    from src.crypto.hybrid_vault import (
+        IntegrityError,
+        is_v2_container,
+        validate_v2_container,
+        verify_v2_container,
+    )
     from src.crypto.key_lifecycle import check_key_usable
+
+    if is_v2_container(container):
+        try:
+            validate_v2_container(container)
+        except IntegrityError as exc:
+            raise ContainerFormatError(str(exc)) from exc
+        entry = check_key_usable(registry, container["signer_id"], "verify", now=now)
+        try:
+            verify_v2_container(container, entry["public_key"])
+        except IntegrityError as exc:
+            raise SignatureVerificationError(str(exc)) from exc
+        return
 
     validate_container(container)
     entry = check_key_usable(registry, container["signer_id"], "verify", now=now)
     return verify_container(container, entry["public_key"])
+
+
+def main():
+    from src.crypto.aad_builder import build_metadata, build_recipient_entry
+
+    par = generate_key_pair()
+    metadata = build_metadata("demo.pdf")
+    recipients = [build_recipient_entry("alice", "ab" * 40), build_recipient_entry("bob", "cd" * 40)]
+    contenedor = sign_container(metadata, recipients, b"\x01" * 12, b"cifrado", b"\x02" * 16,
+                                par["private_key"])
+    verify_container(contenedor, par["public_key"])
+    print("Firma valida. signer_id:", contenedor["signer_id"])
+
+    contenedor["ciphertext"] = "00" + contenedor["ciphertext"][2:]
+    try:
+        verify_container(contenedor, par["public_key"])
+    except SignatureVerificationError as e:
+        print("Contenedor alterado rechazado:", e)
+
+
+if __name__ == "__main__":
+    main()

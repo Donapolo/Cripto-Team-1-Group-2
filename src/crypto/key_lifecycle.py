@@ -356,22 +356,67 @@ def encrypt_with_registry(registry, file_bytes, filename, recipients, signing_pr
 def decrypt_with_registry(registry, container, user_id, keystore_path, *, now=None, recovery=False):
     """Descifra con el keystore, pero solo si la llave esta permitida en el registro.
 
-    Revisa estado/expiracion ANTES de pedir la contrasena y usa como trusted_signers solo los
-    firmantes que el registro todavia acepta (los revocados quedan fuera).
+    Revisa estado/expiracion e integridad ANTES de pedir la contrasena y usa como
+    trusted_signers solo los firmantes que el registro todavia acepta (los revocados quedan fuera).
     """
+    import getpass
+
     try:
-        from src.crypto.hybrid_vault import decrypt_hybrid_with_keystore
-        from src.crypto.secure_keystore import load_keystore
+        from src.crypto.hybrid_vault import (
+            IntegrityError,
+            decrypt_hybrid,
+            validate_v2_container,
+            verify_v2_container,
+        )
+        from src.crypto.secure_keystore import (
+            KeystoreError,
+            decrypt_private_key,
+            load_keystore,
+        )
     except ModuleNotFoundError:
-        from hybrid_vault import decrypt_hybrid_with_keystore
-        from secure_keystore import load_keystore
+        from hybrid_vault import (
+            IntegrityError,
+            decrypt_hybrid,
+            validate_v2_container,
+            verify_v2_container,
+        )
+        from secure_keystore import (
+            KeystoreError,
+            decrypt_private_key,
+            load_keystore,
+        )
+
     try:
-        key_id = load_keystore(keystore_path)["metadata"]["key_id"]
+        keystore = load_keystore(keystore_path)
+        key_id = keystore["metadata"]["key_id"]
     except KeystoreError as e:
         raise KeyLifecycleError(f"Cannot read keystore: {e}") from None
+
     entrada = check_key_usable(registry, key_id, "decrypt", now=now, recovery=recovery)
     if entrada["user_id"] != user_id:
         raise KeyLifecycleError("Keystore does not belong to that user.")
-    return decrypt_hybrid_with_keystore(
-        container, user_id, keystore_path,
-        trusted_signers=build_trusted_signers(registry, now=now), expected_key_id=key_id)
+
+    trusted_signers = build_trusted_signers(registry, now=now)
+    validate_v2_container(container)
+    signer_id = container.get("signer_id")
+    if signer_id not in trusted_signers:
+        raise IntegrityError(f"Untrusted or revoked signer: {signer_id}")
+    verify_v2_container(container, trusted_signers[signer_id])
+
+    password = getpass.getpass("Enter keystore password: ")
+    try:
+        private_key = decrypt_private_key(
+            keystore,
+            password,
+            expected_usage="decryption",
+            expected_key_id=key_id,
+        )
+    except KeystoreError as e:
+        raise ValueError(f"Access Denied: {e}") from None
+
+    return decrypt_hybrid(
+        container,
+        user_id,
+        private_key,
+        trusted_signers=trusted_signers,
+    )

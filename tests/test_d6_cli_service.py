@@ -23,7 +23,7 @@ def service(tmp_path):
 
 def test_init_user_creates_both_algorithms_and_refuses_duplicates(service):
     entries = service.init_user("alice", KEY_PASSWORD)
-    assert {e["algorithm"] for e in entries} == {"secp256k1", "Ed25519"}
+    assert {e["algorithm"] for e in entries} == {"X25519", "Ed25519"}
     assert len(service.list_keys()) == 2
     with pytest.raises(KeyLifecycleError):
         service.init_user("alice", KEY_PASSWORD)
@@ -59,7 +59,7 @@ def test_cli_init_and_list_never_show_secret(service, tmp_path, monkeypatch, cap
     assert cli.main(args + ["init-user", "--user", "alice"]) == 0
     assert cli.main(args + ["list-keys"]) == 0
     output = capsys.readouterr().out
-    assert "alice" in output and "Ed25519" in output and "secp256k1" in output
+    assert "alice" in output and "Ed25519" in output and "X25519" in output
     assert REG_PASSWORD not in output and KEY_PASSWORD not in output
 
 
@@ -71,18 +71,25 @@ def test_cli_rejects_wrong_registry_password(service, monkeypatch, capsys):
 
 
 def _valid_container_for(service, signer, recipient):
-    registry = service.registry()
+    from src.crypto.hybrid_vault import encrypt_hybrid
+    from src.crypto.key_lifecycle import generate_key_material
+
     ks = load_keystore(service.keystore_dir / signer["keystore_file"])
     private = decrypt_private_key(ks, KEY_PASSWORD, expected_usage="signing")
-    return sign_container(
-        build_metadata("file.txt"),
-        [build_recipient_entry("alice", "ab" * 40, key_id=recipient["key_id"]),
-         build_recipient_entry("bob", "bc" * 40, key_id="00" * 32)],
-        b"\x01" * 12, b"ciphertext", b"\x02" * 16, private)
+    bob = generate_key_material("X25519")
+    return encrypt_hybrid(
+        file_bytes=b"ciphertext",
+        filename="file.txt",
+        recipients={
+            "alice": recipient["public_key"],
+            "bob": bob["public_key"],
+        },
+        signing_private_key=private,
+    )
 
 
 def test_decrypt_rejects_revoked_signer_before_password_request(service, tmp_path):
-    recipient = service.init_user("alice", KEY_PASSWORD, algorithm="secp256k1")[0]
+    recipient = service.init_user("alice", KEY_PASSWORD, algorithm="X25519")[0]
     signer = service.init_user("sender", KEY_PASSWORD, algorithm="Ed25519")[0]
     container = _valid_container_for(service, signer, recipient)
     path = tmp_path / "encrypted.json"
@@ -99,23 +106,14 @@ def test_decrypt_rejects_revoked_signer_before_password_request(service, tmp_pat
 
 
 def test_decrypt_rejects_mismatched_recipient_before_password_request(service, tmp_path):
-    recipient = service.init_user("alice", KEY_PASSWORD, algorithm="secp256k1")[0]
+    from src.crypto.key_lifecycle import generate_key_material
+
+    service.init_user("alice", KEY_PASSWORD, algorithm="X25519")
     signer = service.init_user("sender", KEY_PASSWORD, algorithm="Ed25519")[0]
-    container = _valid_container_for(service, signer, recipient)
-    # A mathematically valid signer can sign a container with another key ID;
-    # the service must verify its registered recipient ID before prompting.
-    container["recipients"][0]["key_id"] = "ff" * 32
-    # Re-sign after modifying; otherwise it would fail at the signature check.
-    ks = load_keystore(service.keystore_dir / signer["keystore_file"])
-    private = decrypt_private_key(ks, KEY_PASSWORD, expected_usage="signing")
-    from src.crypto.aad_builder import a_hex, build_signing_payload
-    from src.crypto.signature_manager import sign_payload
-    c = container
-    payload = build_signing_payload(c["metadata"], c["recipients"], c["nonce"],
-                                    c["ciphertext"], c["tag"], c["signer_id"])
-    c["signature"] = a_hex(sign_payload(private, payload))
+    unregistered = generate_key_material("X25519")
+    container = _valid_container_for(service, signer, unregistered)
     path = tmp_path / "encrypted.json"
-    path.write_text(json.dumps(c))
+    path.write_text(json.dumps(container))
     called = []
     with pytest.raises(KeyLifecycleError, match="Unknown"):
         service.decrypt_file(path, tmp_path / "decrypted.txt", "alice",
@@ -151,7 +149,7 @@ def test_cli_rotate_revoke_and_backup_commands(service, tmp_path, monkeypatch, c
 
 
 def test_decrypt_rejects_tampering_before_password_request(service, tmp_path):
-    recipient = service.init_user("alice", KEY_PASSWORD, algorithm="secp256k1")[0]
+    recipient = service.init_user("alice", KEY_PASSWORD, algorithm="X25519")[0]
     signer = service.init_user("sender", KEY_PASSWORD, algorithm="Ed25519")[0]
     container = _valid_container_for(service, signer, recipient)
     container["ciphertext"] = "ff" * 10
