@@ -19,6 +19,7 @@ class DesktopContext(QObject):
     vault_lock_requested = Signal()
     crypto_session_changed = Signal(bool)
     active_profile_changed = Signal(str)
+    profiles_changed = Signal()  # Names only; no shared registry credentials.
 
     def __init__(self, data_dir: str | Path | None = None, parent: QObject | None = None):
         super().__init__(parent)
