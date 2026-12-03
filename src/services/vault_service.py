@@ -1,7 +1,9 @@
 """Application-level operations for Secure Document Vault (v2 - X25519 + Ed25519).
 
 No input() or getpass() calls live here. Passwords are provided by the caller
-(CLI or PySide6 dialogs). All new operations use X25519 + AES-256-GCM + Ed25519.
+(CLI or PySide6 dialogs). New operations use X25519 + AES-256-GCM + Ed25519,
+while open_file() retains fail-closed decryption support for legacy v1 (secp256k1)
+containers.
 """
 
 import json
@@ -13,6 +15,8 @@ from src.crypto.hybrid_vault import (
     IntegrityError,
     decrypt_hybrid,
     encrypt_hybrid,
+    is_v1_container,
+    is_v2_container,
     validate_v2_container,
     verify_v2_container,
 )
@@ -233,37 +237,67 @@ class VaultService:
         output_path: str | Path,
         password_provider: PasswordProvider,
     ) -> dict:
-        """Verify signature and D6 policies fail-closed BEFORE prompting for a password."""
+        """Verify signature and D6 policies fail-closed BEFORE prompting for a password.
+
+        Supports both v2 (X25519) and legacy v1 (secp256k1) containers.
+        """
         destination = Path(output_path)
         if destination.exists():
             raise FileExistsError(f"Output file already exists: {destination}")
 
         registry = self.registry()
         container = json.loads(Path(container_path).read_text(encoding="utf-8"))
-
-        # 1. Fail-closed v2 structure, D6 signer status, and Ed25519 signature check
-        validate_v2_container(container)
-        signer_id = container["signer_id"]
-        check_key_usable(registry, signer_id, "verify")
         trusted_signers = build_trusted_signers(registry)
-        trusted_pub = trusted_signers.get(signer_id)
-        if not isinstance(trusted_pub, str):
-            raise IntegrityError("Unknown or untrusted document signer.")
-        verify_v2_container(container, trusted_pub)
 
-        # 2. Validate recipient authorization and X25519 key status before password prompt
+        # 1. Fail-closed structure, D6 signer status, and Ed25519 signature check
+        if is_v2_container(container):
+            validate_v2_container(container)
+            signer_id = container["signer_id"]
+            check_key_usable(registry, signer_id, "verify")
+            trusted_pub = trusted_signers.get(signer_id)
+            if not isinstance(trusted_pub, str):
+                raise IntegrityError("Unknown or untrusted document signer.")
+            verify_v2_container(container, trusted_pub)
+            expected_algo = "X25519"
+            container_version = container["version"]
+        elif is_v1_container(container):
+            from src.crypto.aad_builder import ContainerFormatError, validate_container
+            from src.crypto.signature_manager import (
+                SignatureVerificationError,
+                verify_container,
+            )
+
+            try:
+                validate_container(container)
+            except ContainerFormatError as exc:
+                raise IntegrityError("Invalid or unsigned v1 container.") from exc
+            signer_id = container["signer_id"]
+            check_key_usable(registry, signer_id, "verify")
+            trusted_pub = trusted_signers.get(signer_id)
+            if not isinstance(trusted_pub, str):
+                raise IntegrityError("Unknown or untrusted document signer.")
+            try:
+                verify_container(container, trusted_pub)
+            except (SignatureVerificationError, ContainerFormatError, ValueError) as exc:
+                raise IntegrityError("Signature verification failed. Container rejected.") from exc
+            expected_algo = "secp256k1"
+            container_version = 1
+        else:
+            raise IntegrityError("Invalid or unsupported container version.")
+
+        # 2. Validate recipient authorization and key status before password prompt
         recipient = next(
-            (r for r in container["recipients"] if r["id"] == recipient_profile),
+            (r for r in container["recipients"] if r.get("id") == recipient_profile),
             None,
         )
         if recipient is None or not recipient.get("key_id"):
             raise KeyLifecycleError("User has no registered recipient key in this document.")
 
         entry = check_key_usable(registry, recipient["key_id"], "decrypt")
-        if entry["user_id"] != recipient_profile or entry["algorithm"] != "X25519":
+        if entry["user_id"] != recipient_profile or entry["algorithm"] != expected_algo:
             raise KeyLifecycleError("Recipient identity or algorithm mismatch.")
 
-        # 3. Unlock recipient X25519 private key and decrypt
+        # 3. Unlock recipient private key and decrypt
         private_decryption = self._unlock(entry, password_provider, purpose="decrypt")
         try:
             plaintext = decrypt_hybrid(
@@ -279,7 +313,7 @@ class VaultService:
 
         return {
             "output_path": str(saved_path),
-            "version": container["version"],
+            "version": container_version,
             "signer_id": signer_id,
             "verified": True,
         }

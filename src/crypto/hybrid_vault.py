@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 try:
@@ -52,6 +53,14 @@ class IntegrityError(RuntimeError, ValueError):
 def is_v2_container(container: Any) -> bool:
     """Return True if the container dictionary uses the v2 X25519 format."""
     return isinstance(container, dict) and container.get("version") == V2_VERSION
+
+
+def is_v1_container(container: Any) -> bool:
+    """Return True if the container dictionary uses the legacy v1 (secp256k1) format."""
+    if not isinstance(container, dict) or container.get("version") == V2_VERSION:
+        return False
+    meta = container.get("metadata")
+    return isinstance(meta, dict) and meta.get("version") == 1
 
 
 def _normalize_x25519_public_key(pub_key_hex: str) -> str:
@@ -184,9 +193,15 @@ class HybridVault:
                 recipient_id = entry["id"]
                 if recipient_id in recipients_map:
                     raise ValueError(f"Duplicate recipient identifier detected: '{recipient_id}'.")
-                recipients_map[recipient_id] = _normalize_x25519_public_key(entry["public_key"])
+                normalized_pub = _normalize_x25519_public_key(entry["public_key"])
+                recipients_map[recipient_id] = normalized_pub
+                derived_key_id = _x25519_key_id(normalized_pub)
                 if entry.get("key_id"):
-                    explicit_key_ids[recipient_id] = entry["key_id"]
+                    if str(entry["key_id"]).lower() != derived_key_id:
+                        raise ValueError(
+                            f"Recipient '{recipient_id}' key_id does not match its public_key."
+                        )
+                    explicit_key_ids[recipient_id] = derived_key_id
         else:
             raise TypeError("recipients must be a dictionary or a list of dictionaries.")
 
@@ -242,6 +257,127 @@ encrypt_hybrid = HybridVault.encrypt_hybrid
 encrypt_hybrid_v2 = HybridVault.encrypt_hybrid
 
 
+def _secp256k1_key_id_from_private(private_key_hex: str) -> str:
+    """Derives the SHA-256 key_id of the compressed secp256k1 public key from a private key."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    clean_hex = private_key_hex.removeprefix("0x")
+    priv = ec.derive_private_key(int(clean_hex, 16), ec.SECP256K1())
+    pub_bytes = priv.public_key().public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.CompressedPoint,
+    )
+    return hashlib.sha256(pub_bytes).hexdigest()
+
+
+def decrypt_hybrid_v1(
+    container: dict,
+    user_id: str,
+    private_key: str,
+    *,
+    trusted_signers: Mapping[str, str],
+    registry=None,
+    now=None,
+    recovery: bool = False,
+) -> bytes:
+    """Decrypt a legacy v1 (ECIES/secp256k1) container after authenticating its Ed25519 signature."""
+    try:
+        from ecies import decrypt as ecies_decrypt
+    except ImportError as exc:
+        raise RuntimeError(
+            "Legacy v1 decryption requires 'eciespy' and 'coincurve'."
+        ) from exc
+
+    try:
+        from src.crypto.aad_builder import (
+            ContainerFormatError,
+            aad_from_container,
+            validate_container,
+        )
+        from src.crypto.signature_manager import (
+            SignatureVerificationError,
+            verify_container,
+        )
+    except ModuleNotFoundError:
+        from aad_builder import (
+            ContainerFormatError,
+            aad_from_container,
+            validate_container,
+        )
+        from signature_manager import (
+            SignatureVerificationError,
+            verify_container,
+        )
+
+    try:
+        validate_container(container)
+    except ContainerFormatError as exc:
+        raise IntegrityError("Invalid or unsigned v1 container.") from exc
+
+    if not isinstance(trusted_signers, Mapping) or not trusted_signers:
+        raise IntegrityError("A non-empty trusted signer registry is required.")
+
+    trusted_public_key = trusted_signers.get(container["signer_id"])
+    if not isinstance(trusted_public_key, str):
+        raise IntegrityError("Unknown or untrusted document signer.")
+
+    try:
+        verify_container(container, trusted_public_key)
+    except (SignatureVerificationError, ContainerFormatError, ValueError) as exc:
+        raise IntegrityError("Signature verification failed. Container rejected.") from exc
+
+    _validate_lifecycle_for_decrypt(
+        registry,
+        container,
+        user_id,
+        now=now,
+        recovery=recovery,
+    )
+
+    recipient_entry = next(
+        (rec for rec in container["recipients"] if rec.get("id") == user_id),
+        None,
+    )
+    if recipient_entry is None:
+        raise ValueError(
+            f"Access denied: User '{user_id}' is not authorized for this container."
+        )
+
+    expected_key_id = recipient_entry.get("key_id")
+    if isinstance(expected_key_id, str) and expected_key_id:
+        try:
+            derived_key_id = _secp256k1_key_id_from_private(private_key)
+        except Exception as exc:
+            raise ValueError(
+                "Decryption error: Incorrect private key or corrupted container."
+            ) from exc
+        if derived_key_id != expected_key_id.lower():
+            raise ValueError(
+                f"Decryption error: Private key does not match registered key_id for user '{user_id}'."
+            )
+
+    try:
+        enc_dek_bytes = bytes.fromhex(recipient_entry["encrypted_key"])
+        dek = ecies_decrypt(private_key, enc_dek_bytes)
+    except Exception as exc:
+        raise ValueError(
+            "Decryption error: Incorrect private key or corrupted container."
+        ) from exc
+
+    aad_data = aad_from_container(container)
+    nonce = bytes.fromhex(container["nonce"])
+    ciphertext = bytes.fromhex(container["ciphertext"])
+    tag = bytes.fromhex(container["tag"])
+
+    try:
+        return AESGCM(dek).decrypt(nonce, ciphertext + tag, aad_data)
+    except Exception as exc:
+        raise IntegrityError(
+            "Integrity failure: The file or metadata has been tampered with."
+        ) from exc
+
+
 def decrypt_hybrid(
     container: dict,
     user_id: str,
@@ -252,7 +388,18 @@ def decrypt_hybrid(
     now=None,
     recovery: bool = False,
 ) -> bytes:
-    """Decrypt a v2 (X25519) container ONLY after authenticating the Ed25519 signature."""
+    """Decrypt a v2 (X25519) or legacy v1 (secp256k1) container ONLY after authenticating the Ed25519 signature."""
+    if is_v1_container(container):
+        return decrypt_hybrid_v1(
+            container,
+            user_id,
+            private_key,
+            trusted_signers=trusted_signers,
+            registry=registry,
+            now=now,
+            recovery=recovery,
+        )
+
     validate_v2_container(container)
 
     if not isinstance(trusted_signers, Mapping) or not trusted_signers:
@@ -283,6 +430,25 @@ def decrypt_hybrid(
 
     try:
         priv_bytes = bytes.fromhex(private_key.removeprefix("0x"))
+        derived_pub_hex = (
+            X25519PrivateKey.from_private_bytes(priv_bytes)
+            .public_key()
+            .public_bytes_raw()
+            .hex()
+        )
+        derived_key_id = _x25519_key_id(derived_pub_hex)
+    except Exception as exc:
+        raise ValueError(
+            "Decryption error: Incorrect private key or corrupted container."
+        ) from exc
+
+    expected_key_id = recipient_entry.get("key_id")
+    if not isinstance(expected_key_id, str) or expected_key_id.lower() != derived_key_id:
+        raise ValueError(
+            f"Decryption error: Private key does not match registered key_id for user '{user_id}'."
+        )
+
+    try:
         dek = unwrap_dek_x25519(priv_bytes, recipient_entry)
     except Exception as exc:
         raise ValueError(
@@ -333,10 +499,23 @@ def _validate_lifecycle_for_encrypt(
         from key_lifecycle import check_key_usable
 
     for recipient_id, pub_hex in recipients_map.items():
-        key_id = explicit_key_ids.get(recipient_id, _x25519_key_id(pub_hex))
+        derived_key_id = _x25519_key_id(pub_hex)
+        key_id = explicit_key_ids.get(recipient_id, derived_key_id)
+        if key_id != derived_key_id:
+            raise ValueError(
+                f"Recipient '{recipient_id}' key_id does not match its public_key."
+            )
         entry = check_key_usable(registry, key_id, "encrypt_to", now=now)
         if entry.get("user_id") != recipient_id:
             raise ValueError(f"Recipient key does not belong to user '{recipient_id}'.")
+        registered_pub = entry.get("public_key")
+        if (
+            not isinstance(registered_pub, str)
+            or _normalize_x25519_public_key(registered_pub) != pub_hex
+        ):
+            raise ValueError(
+                f"Recipient '{recipient_id}' public_key does not match the registered key."
+            )
 
     pub_hex = public_key_from_private(signing_private_key)
     signer_id = signer_id_from_ed25519_public_key(bytes.fromhex(pub_hex))
@@ -368,5 +547,7 @@ def _validate_lifecycle_for_decrypt(
     resolved_key_id = recipient_key_id or _extract_recipient_key_id(container, user_id)
     entry = check_key_usable(registry, resolved_key_id, "decrypt", now=now, recovery=recovery)
     if entry.get("user_id") != user_id:
-        raise ValueError(f"Recipient key does not belong to user '{user_id}'.")
+        raise ValueError(
+    f"Decryption error: Private key does not match registered key_id for user '{user_id}'.")
     return resolved_key_id
+
