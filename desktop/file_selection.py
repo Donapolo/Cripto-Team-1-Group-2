@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.crypto.aad_builder import ContainerFormatError, validate_container
+from src.crypto.hybrid_vault import (
+    IntegrityError, is_v1_container, is_v2_container, validate_v2_container,
+)
 
 # The current desktop preview parses JSON synchronously. Do not load an
 # arbitrarily large untrusted container into GUI memory. Streaming validation
@@ -66,10 +69,37 @@ def _looks_like_existing_sdv_file(path: Path) -> bool:
             return False
         with path.open("r", encoding="utf-8-sig") as handle:
             candidate = json.load(handle)
-        validate_container(candidate)
-    except (OSError, UnicodeError, ValueError, RecursionError, ContainerFormatError):
+        _validate_supported_structure(candidate)
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, RecursionError):
         return False
     return True
+
+
+
+def _validate_supported_structure(document: object) -> dict:
+    """Recognize supported container envelopes, without authenticating their data.
+
+    Signature, recipient identity, and tampering checks are exclusively handled
+    by VaultService.open_file() after the user confirms the operation.
+    """
+    if not isinstance(document, dict):
+        raise ValueError("SDV container must be a JSON object.")
+    if is_v2_container(document):
+        validate_v2_container(document)
+        # v2's cryptographic validator has intentionally minimal preflight
+        # shape checking; prevent malformed metadata from reaching the UI.
+        metadata = document.get("metadata")
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("filename"), str):
+            raise ValueError("Invalid v2 filename metadata.")
+        recipients = document.get("recipients")
+        if not all(isinstance(r, dict) and isinstance(r.get("id"), str)
+                   and isinstance(r.get("key_id"), str) for r in recipients):
+            raise ValueError("Invalid v2 recipient entries.")
+    elif is_v1_container(document):
+        validate_container(document)
+    else:
+        raise ValueError("Unsupported SDV container version.")
+    return document
 
 
 def check_protect_source(path: str | Path, vault_dir: str | Path) -> FileCheck:
@@ -111,8 +141,8 @@ def check_open_source(path: str | Path, vault_dir: str | Path) -> FileCheck:
             )
         with source.open("r", encoding="utf-8-sig") as handle:
             document = json.load(handle)
-        validate_container(document)
-    except (OSError, UnicodeError, ValueError, RecursionError, ContainerFormatError):
+        _validate_supported_structure(document)
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, RecursionError):
         return FileCheck(False, "Invalid or unsupported SDV container. Check that you selected a protected document.")
     # This is metadata claimed by an UNVERIFIED file. Never use it to write an
     # output path until the signature is cryptographically authenticated.

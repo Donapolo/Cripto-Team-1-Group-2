@@ -10,9 +10,9 @@ application starts; missing modules show an honest placeholder.
 from importlib import import_module
 from importlib.util import find_spec
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QThread, Slot
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget,
+    QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -94,6 +94,9 @@ class MainWindow(QMainWindow):
         self._nav_buttons: dict[str, QPushButton] = {}
         self._pages: dict[str, QWidget] = {}
         self._advanced_buttons: list[QPushButton] = []
+        self._guided_thread: QThread | None = None
+        self._guided_worker = None
+        self._guided_operation = ""
 
         root = QWidget()
         root.setObjectName("AppRoot")
@@ -131,6 +134,8 @@ class MainWindow(QMainWindow):
         home = self._pages.get("home")
         if isinstance(home, HomeView):
             home.stage_changed.connect(self._on_home_stage_changed)
+            home.protect_view.protect_requested.connect(self._start_guided_protect)
+            home.open_view.open_requested.connect(self._start_guided_open)
         self._sync_guided_profiles()
         self.navigate("home")
 
@@ -218,6 +223,16 @@ class MainWindow(QMainWindow):
     def _on_home_stage_changed(self, stage: str) -> None:
         if stage in {"protect", "open"}:
             self._sync_guided_profiles()
+        if self.current_page == "home":
+            headings = {
+                "home": ("Home", "Quick actions and local environment status"),
+                "onboarding": ("Welcome", "Set up your local secure vault"),
+                "protect": ("Protect a File", "Secure sharing in three guided steps"),
+                "open": ("Open a Protected File", "Verify the document and recover its contents"),
+            }
+            title, subtitle = headings[stage]
+            self.page_title.setText(title)
+            self.page_subtitle.setText(subtitle)
 
     def _clear_guided_profiles(self, *_args) -> None:
         self.context.select_profile(None)
@@ -263,6 +278,150 @@ class MainWindow(QMainWindow):
                 self.context.active_profile not in set(choices.protect) | set(choices.open)):
             self.context.select_profile(None)
 
+    @Slot(dict)
+    def _start_guided_protect(self, params: dict) -> None:
+        self._launch_guided_operation("protect", params)
+
+    @Slot(dict)
+    def _start_guided_open(self, params: dict) -> None:
+        self._launch_guided_operation("open", params)
+
+    def _guided_view(self, operation: str):
+        home = self._pages.get("home")
+        if not isinstance(home, HomeView):
+            return None
+        return home.protect_view if operation == "protect" else home.open_view
+
+    def _launch_guided_operation(self, operation: str, params: dict) -> None:
+        """Submit a real VaultService job without exposing any keys in the GUI."""
+        view = self._guided_view(operation)
+        if view is None:
+            return
+        if self.context.crypto_busy or (
+            self._guided_thread is not None and self._guided_thread.isRunning()
+        ):
+            view.set_operation_status("Another cryptographic operation is already running.")
+            return
+        keys_page = self._pages.get("keys")
+        service = getattr(keys_page, "_service", None)
+        if service is None:
+            view.set_operation_status("Unlock the vault in Security & Recovery first.")
+            return
+        try:
+            if service.data_dir.resolve() != self.context.data_dir.resolve():
+                raise ValueError("Vault folder changed. Unlock the correct vault first.")
+            service.list_keys()  # Re-authenticate the registry before starting.
+            # Recheck the untrusted paths immediately before handing off work.
+            from desktop.guided_operations import prepare_open_operation, prepare_protect_operation
+            if operation == "protect":
+                params = prepare_protect_operation(
+                    params["input_path"], params["signer_profile"],
+                    params["recipient_profiles"][1], params["output_path"],
+                    self.context.data_dir,
+                )
+            else:
+                params = prepare_open_operation(
+                    params["container_path"], params["recipient_profile"],
+                    params["output_path"], self.context.data_dir,
+                )
+        except (ValueError, KeyError, IndexError, OSError) as exc:
+            view.set_operation_status(f"Cannot start operation: {exc}")
+            return
+        except Exception as exc:
+            view.set_operation_status(f"Vault authentication failed: {exc}")
+            return
+
+        from desktop.workers.crypto_worker import CryptoWorker
+        worker = CryptoWorker(service, operation, params)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.password_requested.connect(self._on_guided_password_requested)
+        worker.progress.connect(self._on_guided_progress)
+        worker.finished.connect(self._on_guided_finished)
+        worker.error.connect(self._on_guided_error)
+        worker.finished.connect(thread.quit)
+        worker.error.connect(thread.quit)
+        thread.started.connect(worker.run)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._on_guided_thread_finished)
+        self._guided_operation = operation
+        self._guided_thread = thread
+        self._guided_worker = worker
+        self._set_guided_busy(True)
+        view.set_operation_status("Processing... You may be asked for your key password.")
+        thread.start()
+
+    def _set_guided_busy(self, busy: bool) -> None:
+        self.context.set_crypto_busy(busy)
+        home = self._pages.get("home")
+        if isinstance(home, HomeView):
+            home.protect_view.set_busy(busy)
+            home.open_view.set_busy(busy)
+
+    @Slot(dict)
+    def _on_guided_password_requested(self, entry: dict) -> None:
+        """Qt dialog always runs in the GUI thread, never inside CryptoWorker."""
+        worker = self._guided_worker
+        if worker is None:
+            return
+        from desktop.ui.dialogs.password_dialog import ask_password
+        name = str(entry.get("user_id", "profile"))
+        algorithm = str(entry.get("algorithm", "key"))
+        key_id = str(entry.get("key_id", ""))[:12]
+        password = ask_password(
+            self, "Unlock key", f"Password for {name} ({algorithm}, {key_id}):"
+        )
+        if password is None:
+            worker.cancel_password()
+        else:
+            worker.submit_password(password)
+        del password
+
+    @Slot(int, str)
+    def _on_guided_progress(self, _percent: int, message: str) -> None:
+        view = self._guided_view(self._guided_operation)
+        if view is not None:
+            view.set_operation_status(message)
+
+    @Slot(object)
+    def _on_guided_finished(self, result: object) -> None:
+        view = self._guided_view(self._guided_operation)
+        self._set_guided_busy(False)
+        if view is not None:
+            destination = result.get("output_path", "") if isinstance(result, dict) else ""
+            label = "Protected file saved" if self._guided_operation == "protect" else "Verified and recovered file saved"
+            view.set_operation_status(f"{label}: {destination}")
+
+    @Slot(str, str)
+    def _on_guided_error(self, code: str, message: str) -> None:
+        view = self._guided_view(self._guided_operation)
+        self._set_guided_busy(False)
+        if view is not None:
+            view.set_operation_status(
+                "Operation cancelled." if code == "cancelled" else
+                f"Operation rejected ({code}): {message}"
+            )
+
+    @Slot()
+    def _on_guided_thread_finished(self) -> None:
+        self._guided_worker = None
+        thread = self._guided_thread
+        self._guided_thread = None
+        self._guided_operation = ""
+        if thread is not None:
+            thread.deleteLater()
+        self._set_guided_busy(False)
+
+    def closeEvent(self, event) -> None:
+        # Do not destroy an in-flight worker or misleadingly claim cancellation.
+        if self._guided_thread is not None and self._guided_thread.isRunning():
+            event.ignore()
+            QMessageBox.warning(
+                self, "Operation in progress", "Finish the current file operation before closing the application."
+            )
+            return
+        super().closeEvent(event)
+
     def _on_send_to_crypto(self, path: object) -> None:
         self.navigate("crypto")
         crypto_page = self._pages.get("crypto")
@@ -283,7 +442,9 @@ class MainWindow(QMainWindow):
             return FailedView(label, f"Check {module_name}.{class_name}: {exc}", self.stack)
 
     def navigate(self, page_id: str) -> None:
-        """Shared navigation API for sidebar, home cards and future modules."""
+        """Shared navigation API; keep guided operations on-screen while busy."""
+        if self._guided_thread is not None and self._guided_thread.isRunning():
+            return
         if page_id not in self._page_indices:
             raise ValueError(f"Unknown navigation page: {page_id}")
         self.stack.setCurrentIndex(self._page_indices[page_id])
@@ -302,6 +463,10 @@ class MainWindow(QMainWindow):
                 self.page_title.setText(label)
                 self.page_subtitle.setText(subtitle)
                 break
+        if page_id == "home":
+            home = self._pages.get("home")
+            if isinstance(home, HomeView):
+                self._on_home_stage_changed(home.current_stage)
 
     @property
     def current_page(self) -> str:

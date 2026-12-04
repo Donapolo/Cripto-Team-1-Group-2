@@ -32,7 +32,8 @@ def guided_profiles(key_service, key_entries: list[dict], *, now=None) -> Guided
 
     Protect: KeyService.list_profiles() AND unexpired active X25519 + Ed25519.
     Recipients: active and unexpired X25519 (a signing key is not required).
-    Open: any non-revoked X25519 key, including retired/expired for old files.
+    Open: any non-revoked X25519 or legacy secp256k1 key, including retired/expired.
+    Legacy-only recipients must remain selectable for v1 document recovery.
     Merely listing an identity does NOT mean it can open a particular container.
     No registry password or private key is returned or cached here.
     """
@@ -48,7 +49,7 @@ def guided_profiles(key_service, key_entries: list[dict], *, now=None) -> Guided
         algorithm = entry.get("algorithm")
         if not isinstance(user, str) or not user.strip():
             continue
-        if algorithm == "X25519" and entry.get("status") in ("active", "retired"):
+        if algorithm in ("X25519", "secp256k1") and entry.get("status") in ("active", "retired"):
             recoverable.add(user)
         if algorithm in ("X25519", "Ed25519") and _usable_for_new_material(entry, timestamp):
             current.setdefault(user, set()).add(algorithm)
