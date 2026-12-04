@@ -27,6 +27,7 @@ class ProtectView(QWidget):
         self._profiles: list[str] = []
         self._recipient_profiles: list[str] = []
         self._busy = False
+        self._completed_output: Path | None = None
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 24, 26, 24)
         root.setSpacing(14)
@@ -143,9 +144,16 @@ class ProtectView(QWidget):
         self.action_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.action_status_label.setWordWrap(True)
         layout.addWidget(self.action_status_label)
+        # Selecting another destination invalidates the previous success state.
+        self.output_input.textChanged.connect(self._clear_completed_output)
         layout.addStretch()
 
+    def _clear_completed_output(self, *_args) -> None:
+        self._completed_output = None
+        self.action_status_label.clear()
+
     def _on_data_dir_changed(self, _path: str) -> None:
+        self._completed_output = None
         self.set_profiles([])
         self.source_input.clear()
         self.output_input.clear()
@@ -190,6 +198,7 @@ class ProtectView(QWidget):
         self._refresh()
 
     def set_source(self, path: str) -> None:
+        self._completed_output = None
         self.action_status_label.clear()
         if self.source_input.text() != str(path):
             self.output_input.clear()
@@ -243,6 +252,13 @@ class ProtectView(QWidget):
         self._refresh()
 
     def set_operation_status(self, message: str) -> None:
+        # A completed operation leaves the output file on disk. Remember only
+        # this successful destination for feedback; never bypass overwrite checks.
+        self._completed_output = (
+            Path(self.output_input.text()).resolve()
+            if message.startswith('Protected file saved:') and self.output_input.text().strip()
+            else None
+        )
         self.action_status_label.setText(message)
         self._refresh()
 
@@ -277,7 +293,13 @@ class ProtectView(QWidget):
             self.output_input.text(), self.context.data_dir,
             source_path=self.source_input.text(), protected=True,
         )
-        self.output_status_label.setText(output_check.message)
+        completed_here = (
+            self._completed_output is not None
+            and self._completed_output == Path(self.output_input.text()).resolve()
+            and self._completed_output.is_file()
+            and output_check.message == "A file already exists at this destination. Choose a different name."
+        )
+        self.output_status_label.setText("" if completed_here else output_check.message)
         owner = self.owner_combo.currentData()
         recipient = self.recipient_combo.currentData()
         valid_recipients = (owner in self._profiles and recipient in self._recipient_profiles

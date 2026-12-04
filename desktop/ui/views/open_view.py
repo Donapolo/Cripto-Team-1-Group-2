@@ -22,6 +22,7 @@ class OpenView(QWidget):
         super().__init__(parent)
         self.context = context
         self._busy = False
+        self._completed_output: Path | None = None
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 24, 26, 24)
         root.setSpacing(14)
@@ -133,9 +134,16 @@ class OpenView(QWidget):
         self.action_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.action_status_label.setWordWrap(True)
         layout.addWidget(self.action_status_label)
+        # Selecting another destination invalidates the previous success state.
+        self.output_input.textChanged.connect(self._clear_completed_output)
         layout.addStretch()
 
+    def _clear_completed_output(self, *_args) -> None:
+        self._completed_output = None
+        self.action_status_label.clear()
+
     def _on_data_dir_changed(self, _path: str) -> None:
+        self._completed_output = None
         self._source_check_cache = None
         self.set_profiles([])
         self.source_input.clear()
@@ -173,6 +181,7 @@ class OpenView(QWidget):
         self._refresh()
 
     def set_source(self, path: str) -> None:
+        self._completed_output = None
         self.action_status_label.clear()
         if self.source_input.text() != str(path):
             self.output_input.clear()
@@ -245,6 +254,13 @@ class OpenView(QWidget):
         self._refresh()
 
     def set_operation_status(self, message: str) -> None:
+        # A completed operation leaves the output file on disk. Remember only
+        # this successful destination for feedback; never bypass overwrite checks.
+        self._completed_output = (
+            Path(self.output_input.text()).resolve()
+            if message.startswith('Verified and recovered file saved:') and self.output_input.text().strip()
+            else None
+        )
         self.action_status_label.setText(message)
         self._refresh()
 
@@ -274,7 +290,13 @@ class OpenView(QWidget):
             self.output_input.text(), self.context.data_dir,
             source_path=self.source_input.text(), protected=False,
         )
-        self.output_status_label.setText(output_check.message)
+        completed_here = (
+            self._completed_output is not None
+            and self._completed_output == Path(self.output_input.text()).resolve()
+            and self._completed_output.is_file()
+            and output_check.message == "A file already exists at this destination. Choose a different name."
+        )
+        self.output_status_label.setText("" if completed_here else output_check.message)
         valid_profile = bool(self.profile_combo.currentData())
         self.next_button.setEnabled(not self._busy and (valid_source if step == 0 else valid_profile if step == 1 else False))
         self.previous_button.setEnabled(not self._busy)
