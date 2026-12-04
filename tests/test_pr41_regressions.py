@@ -142,3 +142,79 @@ def test_vault_service_open_file_decrypts_legacy_v1_secp256k1_container(tmp_path
     assert result["version"] == 1
     assert result["verified"] is True
     assert output_path.read_bytes() == plaintext
+
+@pytest.fixture
+def legacy_v1_case(tmp_path):
+    """Build a *real* signed legacy container for negative compatibility tests."""
+    ecies = pytest.importorskip("ecies")
+    pytest.importorskip("coincurve")
+    service = VaultService(tmp_path / "legacy-vault", REG_PW)
+    alice = generate_key(
+        service.registry_path, "alice", "secp256k1", KEY_PW,
+        service.keystore_dir, **FAST
+    )
+    bob = generate_key(
+        service.registry_path, "bob", "secp256k1", KEY_PW,
+        service.keystore_dir, **FAST
+    )
+    signer = generate_key(
+        service.registry_path, "sender", "Ed25519", KEY_PW,
+        service.keystore_dir, **FAST
+    )
+    private = decrypt_private_key(
+        load_keystore(service.keystore_dir / signer["keystore_file"]),
+        KEY_PW, expected_usage="signing", expected_key_id=signer["key_id"],
+    )
+    key = os.urandom(32)
+    recipients = [
+        build_recipient_entry(user, ecies.encrypt(entry["public_key"], key).hex(),
+                              key_id=entry["key_id"])
+        for user, entry in (("alice", alice), ("bob", bob))
+    ]
+    metadata = build_metadata(filename="legacy.txt")
+    nonce = os.urandom(NONCE_SIZE)
+    encrypted = AESGCM(key).encrypt(nonce, b"legacy document", build_aad(metadata, recipients))
+    container = sign_container(
+        metadata, recipients, nonce, encrypted[:-TAG_SIZE], encrypted[-TAG_SIZE:], private,
+    )
+    document_path = tmp_path / "legacy.json"
+    return service, signer, container, document_path, tmp_path / "should-not-exist.txt"
+
+
+@pytest.mark.parametrize("modify", ["metadata", "signature", "recipients"])
+def test_legacy_v1_tampering_never_creates_output(legacy_v1_case, modify):
+    """A malformed or tampered v1 must fail before writing the destination."""
+    from src.crypto.hybrid_vault import IntegrityError
+    import copy
+
+    service, _signer, original, document_path, target = legacy_v1_case
+    altered = copy.deepcopy(original)
+    if modify == "metadata":
+        altered["metadata"]["filename"] = "tampered.txt"
+    elif modify == "signature":
+        altered["signature"] = "00" * 64
+    else:
+        altered["recipients"].pop()
+    document_path.write_text(json.dumps(altered), encoding="utf-8")
+    with pytest.raises((IntegrityError, ValueError)):
+        service.open_file(document_path, "alice", target, lambda _entry: KEY_PW)
+    assert not target.exists()
+
+
+def test_legacy_v1_revoked_signer_never_creates_output(legacy_v1_case):
+    from src.crypto.key_lifecycle import KeyLifecycleError
+    service, signer, container, document_path, target = legacy_v1_case
+    document_path.write_text(json.dumps(container), encoding="utf-8")
+    service.revoke(signer["key_id"], "compromised signing key")
+    with pytest.raises(KeyLifecycleError, match="revoked"):
+        service.open_file(document_path, "alice", target, lambda _entry: KEY_PW)
+    assert not target.exists()
+
+
+def test_legacy_v1_wrong_recipient_never_creates_output(legacy_v1_case):
+    from src.crypto.key_lifecycle import KeyLifecycleError
+    service, _signer, container, document_path, target = legacy_v1_case
+    document_path.write_text(json.dumps(container), encoding="utf-8")
+    with pytest.raises(KeyLifecycleError):
+        service.open_file(document_path, "mallory", target, lambda _entry: KEY_PW)
+    assert not target.exists()

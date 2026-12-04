@@ -40,7 +40,9 @@ from src.crypto.key_lifecycle import (
 from src.crypto.secure_keystore import decrypt_private_key, load_keystore
 
 PasswordProvider = Callable[[dict], str]
-SUPPORTED_ALGORITHMS = {"X25519", "Ed25519"}
+# The new-profile policy never creates secp256k1 keys. Legacy reads remain supported.
+NEW_PROFILE_ALGORITHMS = ("X25519", "Ed25519")
+SUPPORTED_ALGORITHMS = frozenset(NEW_PROFILE_ALGORITHMS)
 
 
 def _write_new_file(path: Path, content: bytes) -> Path:
@@ -82,7 +84,7 @@ class VaultService:
         algorithm: str = "both",
         validity_days: int = 365,
     ) -> list[dict]:
-        algorithms = ("X25519", "Ed25519") if algorithm == "both" else (algorithm,)
+        algorithms = NEW_PROFILE_ALGORITHMS if algorithm == "both" else (algorithm,)
         if not algorithms or any(a not in SUPPORTED_ALGORITHMS for a in algorithms):
             raise ValueError("Unsupported key algorithm. Use X25519 or Ed25519.")
         if self.registry_path.exists():
