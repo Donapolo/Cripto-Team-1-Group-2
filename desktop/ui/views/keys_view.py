@@ -139,6 +139,14 @@ class KeysView(QWidget):
         note.setWordWrap(True)
         layout.addWidget(note)
 
+        key_info = named(QLabel(
+            "New profiles contain 2 key pairs: one for signing and one for "
+            "opening protected files. Existing legacy keys remain available "
+            "under Advanced options for older documents."
+        ), "MutedText")
+        key_info.setWordWrap(True)
+        layout.addWidget(key_info)
+
         self.summary = named(QLabel(), "SectionTitle")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
@@ -425,7 +433,7 @@ class KeysView(QWidget):
             self._service = new_service
         result = self._run(
             "create", lambda: self._keys().initialize_profile(user_id, password),
-            lambda entries: f"Profile {user_id} is ready: {len(entries)} key(s) created.")
+            lambda entries: f"Profile {user_id} is ready: {len(entries)} key pair(s) created.")
         if result is None and new_service is not None and not self._registry_exists():
             self._service = None  # first profile failed: stay locked
             self.refresh()

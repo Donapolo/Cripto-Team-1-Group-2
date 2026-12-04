@@ -7,23 +7,25 @@ Contrato con Armando (onboarding y navegacion):
     lock()                               -> olvida la contrasena del registro
     backup_vault(carpeta) / restore_vault(carpeta)
 
-Un perfil nuevo recibe X25519 (recibir documentos) y Ed25519 (firmar). Mientras el
-cifrado v2 de Jonathan no este integrado, tambien recibe una llave secp256k1 de
-transicion para que las vistas actuales sigan funcionando (LEGACY_ENCRYPTION_KEY).
-Las llaves secp256k1 viejas nunca se borran ni se convierten.
+Los perfiles nuevos reciben SOLO X25519 (intercambio de claves) y Ed25519 (firma).
+El cifrado v2 esta integrado. Las claves secp256k1 existentes se mantienen para
+abrir contenedores v1 y siguen participando en los respaldos/restauraciones.
+Ninguna operacion de este servicio borra ni convierte claves historicas.
 
 No guarda contrasenas en disco ni en configuracion. Python no puede borrar la
 contrasena de memoria; lock() solo suelta la referencia.
 """
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src.crypto.key_backup import create_vault_backup, restore_vault_backup
 from src.crypto.key_lifecycle import KeyLifecycleError, generate_key, load_registry
 
 PROFILE_ALGORITHMS = ("X25519", "Ed25519")
-# Cambiar a False cuando el contenedor v2 (X25519) reemplace al cifrado secp256k1.
-LEGACY_ENCRYPTION_KEY = True
+# Keep legacy decryption support; do not create new secp256k1 keys by default.
+# Existing legacy keys and backups remain untouched.
+LEGACY_ENCRYPTION_KEY = False
 
 
 class VaultLockedError(KeyLifecycleError):
@@ -83,21 +85,43 @@ class KeyService:
                 for a in faltan]
 
     def profile_status(self):
-        """Un resumen por usuario: listo o no, y el estado de cada tipo de llave."""
+        """Public-only status: ready requires valid active X25519 and Ed25519.
+
+        A key can still be stored as ``active`` in D6 after its expiry date;
+        such a key must not be advertised as ready for *new* operations.
+        Existing retired/expired and secp256k1 keys are retained for history.
+        """
         if not self.vault_exists:
             return []
-        perfiles = {}
-        for e in self._registry()["keys"].values():
-            p = perfiles.setdefault(e["user_id"], {"user_id": e["user_id"], "keys": {}})
-            if e["status"] == "active" or e["algorithm"] not in p["keys"]:
-                p["keys"][e["algorithm"]] = e["status"]
-        for p in perfiles.values():
-            p["ready"] = all(p["keys"].get(a) == "active" for a in PROFILE_ALGORITHMS)
-            p["legacy"] = "secp256k1" in p["keys"]
-        return sorted(perfiles.values(), key=lambda p: p["user_id"])
+        now = datetime.now(timezone.utc)
+        profiles = {}
+        priorities = {"active": 4, "expired": 3, "retired": 2, "revoked": 1}
+        for entry in self._registry()["keys"].values():
+            profile = profiles.setdefault(entry["user_id"], {
+                "user_id": entry["user_id"], "keys": {},
+            })
+            state = entry["status"]
+            if state == "active":
+                try:
+                    expires = datetime.fromisoformat(entry["expires_at"])
+                    if expires.tzinfo is None or expires <= now:
+                        state = "expired"
+                except (KeyError, ValueError, TypeError):
+                    state = "expired"  # fail closed for invalid expiry
+            algorithm = entry["algorithm"]
+            previous = profile["keys"].get(algorithm)
+            if previous is None or priorities.get(state, 0) > priorities.get(previous, 0):
+                profile["keys"][algorithm] = state
+        for profile in profiles.values():
+            profile["ready"] = all(
+                profile["keys"].get(algorithm) == "active"
+                for algorithm in PROFILE_ALGORITHMS
+            )
+            profile["legacy"] = "secp256k1" in profile["keys"]
+        return sorted(profiles.values(), key=lambda profile: profile["user_id"])
 
     def list_profiles(self):
-        """Nombres de los perfiles con X25519 y Ed25519 activas (para los combos)."""
+        """Profiles with active, unexpired X25519 and Ed25519 keys."""
         return [p["user_id"] for p in self.profile_status() if p["ready"]]
 
     # ---- recuperacion ----
