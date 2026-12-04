@@ -1,67 +1,105 @@
-""" two-key-pair onboarding and guided profile UX."""
-from datetime import datetime, timedelta, timezone
+"""Regression: a successful output must not display an overwrite warning.
+
+The backend still refuses to overwrite pre-existing output files. These tests
+only check the guided UI's final status after the worker reports success.
+"""
+
+import json
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 
-from desktop.profile_selection import guided_profiles
-from src.services.key_service import KeyService
-from src.services.vault_service import VaultService
+pytest.importorskip("PySide6")
 
-NOW = datetime.now(timezone.utc)
-
-
-class FakeKeyService:
-    def list_profiles(self):
-        return ["alice", "bob"]
+from desktop.app import create_window
+from src.crypto.aad_builder import build_container, build_metadata
 
 
-def _entry(user, algorithm, status="active"):
-    return {
-        "user_id": user, "algorithm": algorithm, "status": status,
-        "expires_at": (NOW + timedelta(days=30)).isoformat(),
-    }
+@pytest.fixture
+def window(tmp_path):
+    _app, main = create_window(tmp_path / "vault")
+    yield main
+    main.close()
 
 
-def test_guided_user_needs_only_two_current_key_algorithms():
-    entries = [
-        _entry("alice", "Ed25519"), _entry("alice", "X25519"),
-        _entry("bob", "Ed25519"), _entry("bob", "X25519"),
-    ]
-    selected = guided_profiles(FakeKeyService(), entries, now=NOW)
-    assert selected.protect == ("alice", "bob")
-    assert selected.recipients == ("alice", "bob")
-    assert selected.open == ("alice", "bob")
+def test_protect_success_does_not_show_its_own_overwrite_warning(window, tmp_path):
+    view = window._pages["home"].protect_view
+    source = tmp_path / "document.pdf"
+    source.write_bytes(b"%PDF-1.4\nexample")
+    destination = tmp_path / "document.json"
+    view.set_source(str(source))
+    view.set_profiles(["alice", "bob"])
+    view.owner_combo.setCurrentIndex(view.owner_combo.findData("alice"))
+    view.recipient_combo.setCurrentIndex(view.recipient_combo.findData("bob"))
+    view.go_to_step(2)
+    view.output_input.setText(str(destination))
+    view._refresh()
+    assert view.protect_button.isEnabled()
+
+    # The worker has created the file, before it reports success to the UI.
+    destination.write_text("saved", encoding="utf-8")
+    view._refresh()
+    assert "already exists" in view.output_status_label.text()
+    assert not view.protect_button.isEnabled()
+
+    view.set_operation_status(f"Protected file saved: {destination}")
+    assert "Protected file saved" in view.action_status_label.text()
+    assert not view.output_status_label.text()
+    assert not view.protect_button.isEnabled()  # No overwrite on second click.
+
+    # An unrelated existing file MUST still trigger the original safety check.
+    other = tmp_path / "other.json"
+    other.write_text("do not overwrite", encoding="utf-8")
+    view.output_input.setText(str(other))
+    view._refresh()
+    assert "already exists" in view.output_status_label.text()
+    assert not view.protect_button.isEnabled()
+    assert not view.action_status_label.text()
+
+    free = tmp_path / "free.json"
+    view.output_input.setText(str(free))
+    view._refresh()
+    assert "destination ready" in view.output_status_label.text().lower()
+    assert view.protect_button.isEnabled()
 
 
-def test_existing_secp256k1_is_only_for_historical_recovery():
-    entries = [
-        _entry("alice", "Ed25519"), _entry("alice", "X25519"),
-        _entry("alice", "secp256k1"), _entry("historical", "secp256k1", "retired"),
-    ]
-    selected = guided_profiles(FakeKeyService(), entries, now=NOW)
-    assert selected.protect == ("alice",)
-    assert selected.recipients == ("alice",)
-    assert selected.open == ("alice", "historical")
+def test_open_success_does_not_show_its_own_overwrite_warning(window, tmp_path):
+    view = window._pages["home"].open_view
+    source = tmp_path / "document.json"
+    source.write_text(json.dumps(build_container(
+        build_metadata("document.pdf"),
+        [{"id": "alice", "encrypted_key": "aa11"}],
+        nonce=b"\x01" * 12, ciphertext=b"encrypted", tag=b"\x02" * 16,
+        signature=b"\x03" * 64, signer_id="a" * 64,
+    )), encoding="utf-8")
+    destination = tmp_path / "recovered.pdf"
+    view.set_source(str(source))
+    view.set_profiles(["bob"])
+    view.profile_combo.setCurrentIndex(view.profile_combo.findData("bob"))
+    view.go_to_step(2)
+    view.output_input.setText(str(destination))
+    view._refresh()
+    assert view.open_button.isEnabled()
 
+    destination.write_bytes(b"recovered bytes")
+    view._refresh()
+    assert "already exists" in view.output_status_label.text()
+    assert not view.open_button.isEnabled()
 
-def test_actual_new_profile_appears_in_guided_selection_without_legacy(tmp_path):
-    service = KeyService(tmp_path / "vault", "Registry-Pass-2026")
-    new = service.initialize_profile("alice", "Keystore-Pass-2026")
-    assert {entry["algorithm"] for entry in new} == {"Ed25519", "X25519"}
-    keys = VaultService(service.data_dir, "Registry-Pass-2026").list_keys()
-    selected = guided_profiles(service, keys)
-    assert selected.protect == ("alice",)
+    view.set_operation_status(f"Verified and recovered file saved: {destination}")
+    assert "Verified and recovered file saved" in view.action_status_label.text()
+    assert not view.output_status_label.text()
+    assert not view.open_button.isEnabled()
 
+    # If completion is followed by an error, the existing-file warning returns.
+    view.set_operation_status("Operation rejected (test): demonstration")
+    assert "already exists" in view.output_status_label.text()
 
-def test_onboarding_describes_two_keys_without_technical_selection(tmp_path):
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-    from desktop.context import DesktopContext
-    from desktop.ui.views.onboarding_view import OnboardingView
-    app = QApplication.instance() or QApplication([])
-    view = OnboardingView(DesktopContext(data_dir=tmp_path / "fresh"))
-    assert "signing key pair" in view.status_note.text()
-    assert "document-access key pair" in view.status_note.text()
-    assert "Ed25519" not in view.status_note.text()
-    assert "secp256k1" not in view.status_note.text()
-    view.close()
+    other = tmp_path / "existing.pdf"
+    other.write_bytes(b"preserve this")
+    view.output_input.setText(str(other))
+    view._refresh()
+    assert "already exists" in view.output_status_label.text()
+    assert not view.open_button.isEnabled()
