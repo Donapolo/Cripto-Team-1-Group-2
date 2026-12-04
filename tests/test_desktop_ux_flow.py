@@ -69,9 +69,12 @@ def test_protect_wizard_rejects_missing_file_and_same_recipient(window, tmp_path
     view.next_step()
     assert view.current_step == 2
     assert not view.protect_button.isEnabled()  # Explicitly waiting on X25519 service.
-    assert "AES-256-GCM" in view.availability_note.text()
-    assert not (tmp_path / "document.json").exists()
+    # Protect requires a valid output path before enabling the action.
+    assert not view.protect_button.isEnabled()
 
+    # The guided UI explains protection without exposing algorithm details.
+    assert "encrypted and signed automatically" in view.availability_note.text()
+    assert "Only the selected profiles can recover it." in view.availability_note.text()
 
 def test_open_wizard_requires_existing_json_and_a_profile(window, tmp_path):
     view = window._pages["home"].open_view

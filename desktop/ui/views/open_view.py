@@ -167,7 +167,7 @@ class OpenView(QWidget):
         self.profile_combo.blockSignals(False)
         self.profile_help.setText(
             error_message if error_message else
-            "Select a profile with an X25519 or legacy secp256k1 key. Actual file access is verified when opening."
+            "Select your profile. The app detects whether this file uses current or legacy keys and verifies your access."
             if names else "Unlock your vault in Security & Recovery to load profiles."
         )
         self._refresh()

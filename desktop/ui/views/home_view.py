@@ -59,7 +59,7 @@ class HomeView(QWidget):
         title.setWordWrap(True)
         subtitle = named(QLabel(
             "Choose what you want to do. The app guides you through each step "
-            "and manages cryptographic details in the background."
+            "and uses your signing and document-access keys automatically."
         ), "HeroSubtitle")
         subtitle.setWordWrap(True)
         subtitle.setMaximumWidth(650)

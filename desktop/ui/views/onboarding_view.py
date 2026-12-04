@@ -8,7 +8,7 @@ from desktop.ui.theme import named
 
 
 class OnboardingView(QWidget):
-    """Send the user to the existing key manager until KeyService v2 arrives."""
+    """Guide vault creation without exposing algorithm selection or secrets."""
 
     navigate_requested = Signal(str)
 
@@ -20,8 +20,9 @@ class OnboardingView(QWidget):
         layout.setSpacing(15)
         layout.addWidget(named(QLabel("Welcome to Secure Document Vault"), "HeroTitle"))
         description = named(QLabel(
-            "Start with a local vault. Your keys stay on this computer, "
-            "and your passwords are not saved in application settings."
+            "Start with a local vault. New profiles automatically receive two "
+            "key pairs for secure signing and document access. Your private keys "
+            "stay on this computer; passwords are not saved in settings."
         ), "HeroSubtitle")
         description.setWordWrap(True)
         layout.addWidget(description)
@@ -51,14 +52,16 @@ class OnboardingView(QWidget):
         if self.context.registry_exists:
             self.status_label.setText("Vault files found")
             self.status_note.setText(
-                "Open Security & Recovery to unlock the vault and manage your profiles. "
-                "The registry has not been authenticated on this screen."
+                "Open Security & Recovery to unlock your vault. Existing legacy "
+                "keys remain available to open older documents. The registry "
+                "has not been authenticated on this screen."
             )
             self.primary_button.setText("Open Security & Recovery")
         else:
             self.status_label.setText("Create your first vault")
             self.status_note.setText(
-                "No registry was found in the selected folder. "
-                "Create your first profile in Security & Recovery."
+                "No registry was found in the selected folder. Create your "
+                "first profile in Security & Recovery. The app will create a "
+                "signing key pair and a document-access key pair automatically."
             )
             self.primary_button.setText("Create vault and profile")

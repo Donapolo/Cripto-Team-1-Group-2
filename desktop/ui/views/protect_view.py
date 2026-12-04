@@ -89,7 +89,7 @@ class ProtectView(QWidget):
     def _build_recipients_step(self) -> None:
         layout = self._panel(
             "Choose who can open this file",
-            "The owner and at least one other profile must be different. Algorithms and Key IDs are managed automatically.",
+            "Choose yourself and at least one other person. The app automatically uses the appropriate signing and access keys.",
         )
         layout.addWidget(QLabel("Your profile"))
         self.owner_combo = QComboBox()
@@ -129,7 +129,7 @@ class ProtectView(QWidget):
         self.output_status_label.setWordWrap(True)
         layout.addWidget(self.output_status_label)
         self.availability_note = named(QLabel(
-            "This file will be encrypted with X25519/AES-256-GCM and signed with Ed25519."
+            "This file will be encrypted and signed automatically. Only the selected profiles can recover it."
         ), "MutedText")
         self.availability_note.setWordWrap(True)
         layout.addWidget(self.availability_note)
