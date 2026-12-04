@@ -41,12 +41,47 @@ def test_modified_v2_and_revoked_signer_rejected(tmp_path):
 
 
 def test_retired_ed25519_can_verify_historical_v2_but_cannot_sign_new(tmp_path):
+    import pytest
+    from src.crypto.secure_keystore import decrypt_private_key, load_keystore
+    from src.crypto.key_lifecycle import KeyLifecycleError
+    from src.crypto.aad_builder import build_metadata, build_recipient_entry
+
     vault, container = _signed_document(tmp_path)
     signer_id = container["signer_id"]
+    
+    # 1. Recover the private key of the signer BEFORE rotating
+    registry = vault.registry()
+    signer_entry = registry["keys"][signer_id]
+    retired_private_key = decrypt_private_key(
+        load_keystore(vault.keystore_dir / signer_entry["keystore_file"]), 
+        KEY_PASSWORD,
+        expected_usage="signing", 
+        expected_key_id=signer_id
+    )
+
+    # 2. Rotate the key (the old one becomes 'retired')
     vault.rotate("alice", "Ed25519", KEY_PASSWORD)
     verifier = SignatureService(vault)
+    
+    # 3. Historical verification still works
     assert verifier.verify_document(container)["status"] == "VALID"
+    
+    # 4. The active key has changed
     assert get_active_key(vault.registry(), "alice", "Ed25519")["key_id"] != signer_id
+
+    # 5. NEW: Explicitly verify the retired key CANNOT sign new documents
+    with pytest.raises(KeyLifecycleError, match="Signing rejected by D6 policy"):
+        verifier.sign_container(
+            metadata=build_metadata("new_secret.txt"),
+            recipients=[
+                build_recipient_entry("alice", "aa" * 33), 
+                build_recipient_entry("bob", "bb" * 33)
+            ],
+            nonce=b"\x01" * 12,
+            ciphertext=b"new_encrypted_data",
+            tag=b"\x02" * 16,
+            private_key_hex=retired_private_key
+        )
 
 
 def test_invalid_container_rejected_without_exposing_secrets(tmp_path):
