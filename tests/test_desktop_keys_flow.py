@@ -28,8 +28,8 @@ def _entry(service, user, algorithm, status):
 def test_service_full_backup_keeps_states_after_restore(tmp_path):
     service = VaultService(tmp_path / "vault", REG_PW)
     service.init_user("alice", KEY_PW)
-    old = _entry(service, "alice", "secp256k1", "active")
-    service.rotate("alice", "secp256k1", KEY_PW)
+    old = _entry(service, "alice", "X25519", "active")
+    service.rotate("alice", "X25519", KEY_PW)
     signer = _entry(service, "alice", "Ed25519", "active")
     service.revoke(signer["key_id"], "laptop stolen")
     summary = service.create_vault_backup(tmp_path / "backup")
@@ -44,9 +44,9 @@ def test_service_full_backup_keeps_states_after_restore(tmp_path):
 
 def test_retired_key_cannot_be_used_for_new_operations(tmp_path):
     service = VaultService(tmp_path / "vault", REG_PW)
-    service.init_user("alice", KEY_PW, algorithm="secp256k1")
-    old = _entry(service, "alice", "secp256k1", "active")
-    service.rotate("alice", "secp256k1", KEY_PW)
+    service.init_user("alice", KEY_PW, algorithm="X25519")
+    old = _entry(service, "alice", "X25519", "active")
+    service.rotate("alice", "X25519", KEY_PW)
     registry = service.registry()
     with pytest.raises(KeyLifecycleError):
         check_key_usable(registry, old["key_id"], "encrypt_to")
@@ -142,7 +142,7 @@ def test_cancelled_key_password_stops_the_operation(qt, monkeypatch):
     monkeypatch.setattr(pd, "ask_password", lambda *a, **k: None)
     provider = pd.key_password_provider(None)
     with pytest.raises(pd.PasswordCancelled):
-        provider({"user_id": "alice", "algorithm": "secp256k1", "key_id": "ab" * 32})
+        provider({"user_id": "alice", "algorithm": "X25519", "key_id": "ab" * 32})
 
 
 def test_create_rotate_revoke_from_the_view(view):
@@ -151,7 +151,7 @@ def test_create_rotate_revoke_from_the_view(view):
     assert view.table.rowCount() == len(KeyService(view._service.data_dir, REG_PW).required_algorithms())
     created = len(view._service.list_keys())
     service = view._service
-    enc = _entry(service, "alice", "secp256k1", "active")
+    enc = _entry(service, "alice", "X25519", "active")
     assert enc["key_id"][:16] in _table_text(view)
     assert "private" not in _table_text(view).lower()
 
@@ -159,8 +159,8 @@ def test_create_rotate_revoke_from_the_view(view):
     assert view.select_key(enc["key_id"])
     view.ask = FakeAsker(confirm=[True], password=[KEY_PW])
     view.on_rotate()
-    assert _entry(service, "alice", "secp256k1", "retired")["key_id"] == enc["key_id"]
-    new = _entry(service, "alice", "secp256k1", "active")
+    assert _entry(service, "alice", "X25519", "retired")["key_id"] == enc["key_id"]
+    new = _entry(service, "alice", "X25519", "active")
     with pytest.raises(KeyLifecycleError):
         check_key_usable(service.registry(), enc["key_id"], "encrypt_to")
 
@@ -175,7 +175,7 @@ def test_create_rotate_revoke_from_the_view(view):
     view.select_key(new["key_id"])
     view.ask = FakeAsker(text=["laptop stolen"], confirm=[True])
     view.on_revoke()
-    assert _entry(service, "alice", "secp256k1", "revoked")["key_id"] == new["key_id"]
+    assert _entry(service, "alice", "X25519", "revoked")["key_id"] == new["key_id"]
     assert KEY_PW not in view.log.toPlainText() and REG_PW not in view.log.toPlainText()
 
 
@@ -240,7 +240,7 @@ def test_wrong_registry_password_keeps_the_view_locked(view, tmp_path):
 
 
 def test_single_keystore_backup_and_restore(view, tmp_path):
-    _create_alice(view, algorithm="secp256k1")
+    _create_alice(view, algorithm="X25519")
     service = view._service
     key = service.list_keys()[0]
     keystore = service.keystore_dir / key["keystore_file"]
@@ -388,7 +388,7 @@ def test_buttons_follow_lock_state_and_selection(view):
     assert not any(getattr(view, b).isEnabled() for b in actions)  # locked
     assert view.create_btn.isEnabled() and view.restore_vault_btn.isEnabled()
 
-    _create_alice(view, algorithm="secp256k1")
+    _create_alice(view, algorithm="X25519")
     assert view.backup_vault_btn.isEnabled()
     assert not view.rotate_btn.isEnabled()  # unlocked but nothing selected
     assert not view.revoke_btn.isEnabled()

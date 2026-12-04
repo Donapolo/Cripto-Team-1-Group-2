@@ -15,6 +15,7 @@ from desktop.ui.views.protect_view import ProtectView
 
 class HomeView(QWidget):
     navigate_requested = Signal(str)
+    stage_changed = Signal(str)
 
     def __init__(self, context: DesktopContext, parent: QWidget | None = None):
         super().__init__(parent)
@@ -135,6 +136,7 @@ class HomeView(QWidget):
         if stage not in self._stage_ids:
             raise ValueError("Unknown Home workflow")
         self.stage_stack.setCurrentIndex(self._stage_ids[stage])
+        self.stage_changed.emit(stage)
 
     def refresh_status(self, _path: str = "") -> None:
         # File presence cannot establish that a registry is authentic/unlocked.

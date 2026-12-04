@@ -204,16 +204,14 @@ def test_write_error_during_restore_rolls_back(vault, monkeypatch):
 
 
 def test_e2e_old_document_decrypts_after_rotation_and_restore(tmp_path, monkeypatch):
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
     import getpass
     import shutil
     from src.crypto.key_lifecycle import decrypt_with_registry, encrypt_with_registry
     from src.crypto.secure_keystore import decrypt_private_key as abrir
 
     reg, ks = tmp_path / "registry.json", tmp_path / "keystores"
-    alice = generate_key(reg, "alice", "secp256k1", PASSWORD, ks, **RAPIDO)
-    bob = generate_key(reg, "bob", "secp256k1", PASSWORD, ks, **RAPIDO)
+    alice = generate_key(reg, "alice", "X25519", PASSWORD, ks, **RAPIDO)
+    bob = generate_key(reg, "bob", "X25519", PASSWORD, ks, **RAPIDO)
     emisor = generate_key(reg, "sender", "Ed25519", PASSWORD, ks, **RAPIDO)
     firma = abrir(load_keystore(ks / emisor["keystore_file"]), PASSWORD,
                   expected_usage="signing", expected_key_id=emisor["key_id"])
@@ -221,7 +219,7 @@ def test_e2e_old_document_decrypts_after_rotation_and_restore(tmp_path, monkeypa
     # documento viejo, cifrado para la llave vieja de alice
     viejo = encrypt_with_registry(load_registry(reg, REG_PW), b"documento viejo", "viejo.txt",
                                   {"alice": alice["public_key"], "bob": bob["public_key"]}, firma)
-    nueva = rotate_key(reg, "alice", "secp256k1", PASSWORD, ks, **RAPIDO)
+    nueva = rotate_key(reg, "alice", "X25519", PASSWORD, ks, **RAPIDO)
 
     # respaldo completo y perdida total del registro y los keystores
     create_vault_backup(reg, ks, tmp_path / "backup", registry_password=REG_PW)

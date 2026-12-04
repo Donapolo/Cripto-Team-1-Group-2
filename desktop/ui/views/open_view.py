@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from desktop.context import DesktopContext
+from desktop.file_selection import check_open_source, check_output_target
 from desktop.ui.theme import named
 
 
@@ -46,6 +47,8 @@ class OpenView(QWidget):
         controls.addWidget(self.next_button)
         root.addLayout(controls)
         self.context.data_dir_changed.connect(self._on_data_dir_changed)
+        self.context.active_profile_changed.connect(self._on_active_profile_changed)
+        self._source_check_cache = None
         self.set_profiles([])
         self._refresh()
 
@@ -73,6 +76,9 @@ class OpenView(QWidget):
         browse.clicked.connect(self.browse_source)
         row.addWidget(browse)
         layout.addLayout(row)
+        self.file_status_label = named(QLabel(), "MutedText")
+        self.file_status_label.setWordWrap(True)
+        layout.addWidget(self.file_status_label)
         layout.addStretch()
 
     def _build_access_step(self) -> None:
@@ -81,7 +87,7 @@ class OpenView(QWidget):
         )
         self.profile_combo = QComboBox()
         self.profile_combo.setObjectName("OpenProfile")
-        self.profile_combo.currentIndexChanged.connect(self._refresh)
+        self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
         layout.addWidget(self.profile_combo)
         self.profile_help = named(QLabel(), "MutedText")
         self.profile_help.setWordWrap(True)
@@ -106,6 +112,9 @@ class OpenView(QWidget):
         browse.clicked.connect(self.browse_output)
         row.addWidget(browse)
         layout.addLayout(row)
+        self.output_status_label = named(QLabel(), "MutedText")
+        self.output_status_label.setWordWrap(True)
+        layout.addWidget(self.output_status_label)
         notice = named(QLabel(
             "Opening is not available in this preview. Automatic verification requires the new X25519 service."
         ), "MutedText")
@@ -119,35 +128,67 @@ class OpenView(QWidget):
         layout.addStretch()
 
     def _on_data_dir_changed(self, _path: str) -> None:
+        self._source_check_cache = None
         self.set_profiles([])
         self.go_to_step(0)
 
-    def set_profiles(self, profiles: list[str]) -> None:
+    def _on_profile_changed(self, *_args) -> None:
+        self.context.select_profile(self.profile_combo.currentData())
+        self._refresh()
+
+    def _on_active_profile_changed(self, profile: str) -> None:
+        if profile and self.profile_combo.findData(profile) >= 0:
+            self.profile_combo.setCurrentIndex(self.profile_combo.findData(profile))
+        self._refresh()
+
+    def set_profiles(self, profiles: list[str], *, preserve_selection: bool = False,
+                     error_message: str = "") -> None:
         names = sorted({str(name).strip() for name in profiles if str(name).strip()})
+        previous = self.profile_combo.currentData() if preserve_selection else ""
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         self.profile_combo.addItem("Select your profile", "")
         for name in names:
             self.profile_combo.addItem(name, name)
-        self.profile_combo.setCurrentIndex(0)
+        preferred = previous or self.context.active_profile
+        target = self.profile_combo.findData(preferred) if preferred else -1
+        self.profile_combo.setCurrentIndex(target if target >= 0 else 0)
         self.profile_combo.blockSignals(False)
         self.profile_help.setText(
-            "Choose the profile that owns the required decryption key."
-            if names else "Profiles will become available when the new key service is connected."
+            error_message if error_message else
+            "Select a profile with an existing X25519 key. Access to this particular file will be checked when opening it."
+            if names else "Unlock your vault in Security & Recovery to load profiles."
         )
         self._refresh()
 
     def set_source(self, path: str) -> None:
+        self._source_check_cache = None
         self.source_input.setText(str(path))
         self._refresh()
 
+    def _checked_source(self):
+        """Avoid reparsing potentially large JSON on each combo-box change."""
+        path = self.source_input.text()
+        try:
+            source = Path(path)
+            stat = source.stat() if source.is_file() else None
+            key = (path, str(self.context.data_dir), stat.st_mtime_ns, stat.st_size) if stat else (path, str(self.context.data_dir))
+        except OSError:
+            key = (path, str(self.context.data_dir))
+        if self._source_check_cache is None or self._source_check_cache[0] != key:
+            self._source_check_cache = (key, check_open_source(path, self.context.data_dir))
+        return self._source_check_cache[1]
+
     def browse_source(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Choose protected file", "", "Protected containers (*.json);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Choose protected file", "", "SDV containers (*.sdv.json *.json);;All files (*)")
         if path:
             self.set_source(path)
 
     def browse_output(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save recovered file")
+        source = Path(self.source_input.text())
+        # Do not trust the filename claimed by unverified JSON metadata.
+        proposal = source.with_name("recovered-file") if source.is_file() else Path("recovered-file")
+        path, _ = QFileDialog.getSaveFileName(self, "Save recovered file", str(proposal))
         if path:
             self.output_input.setText(path)
             self._refresh()
@@ -177,10 +218,19 @@ class OpenView(QWidget):
         self.progress_label.setText(("Step 1 of 3 · Choose file", "Step 2 of 3 · Select profile", "Step 3 of 3 · Review")[step])
         self.previous_button.setVisible(step > 0)
         self.next_button.setVisible(step < 2)
-        valid_source = Path(self.source_input.text()).is_file() and self.source_input.text().lower().endswith(".json")
+        source_check = self._checked_source()
+        valid_source = source_check.ok
+        self.file_status_label.setText(source_check.message)
+        output_check = check_output_target(
+            self.output_input.text(), self.context.data_dir,
+            source_path=self.source_input.text(), protected=False,
+        )
+        self.output_status_label.setText(output_check.message)
         valid_profile = bool(self.profile_combo.currentData())
         self.next_button.setEnabled(valid_source if step == 0 else valid_profile if step == 1 else False)
         self.review_label.setText(
             f"Protected file: {Path(self.source_input.text()).name or 'Not selected'}\n"
-            f"Profile: {self.profile_combo.currentData() or 'Not selected'}"
+            f"Profile: {self.profile_combo.currentData() or 'Not selected'}" +
+            (f"\nClaimed original name (not verified): {source_check.claimed_filename}"
+             if valid_source and source_check.claimed_filename else "")
         )
