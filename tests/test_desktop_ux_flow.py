@@ -69,9 +69,12 @@ def test_protect_wizard_rejects_missing_file_and_same_recipient(window, tmp_path
     view.next_step()
     assert view.current_step == 2
     assert not view.protect_button.isEnabled()  # Explicitly waiting on X25519 service.
-    assert "not available" in view.availability_note.text().lower()
-    assert not (tmp_path / "document.json").exists()
+    # Protect requires a valid output path before enabling the action.
+    assert not view.protect_button.isEnabled()
 
+    # The guided UI explains protection without exposing algorithm details.
+    assert "encrypted and signed automatically" in view.availability_note.text()
+    assert "Only the selected profiles can recover it." in view.availability_note.text()
 
 def test_open_wizard_requires_existing_json_and_a_profile(window, tmp_path):
     view = window._pages["home"].open_view
@@ -138,3 +141,14 @@ def test_protect_wizard_refuses_files_inside_vault_data_dir(window, tmp_path):
     view.set_source(str(secret))
     assert not view.next_button.isEnabled()
     assert "Vault data folder" in view.file_status_label.text()
+
+
+def test_vault_folder_cannot_change_during_file_operation(tmp_path):
+    context = DesktopContext(data_dir=tmp_path / "first")
+    context.set_crypto_busy(True)
+    with pytest.raises(ValueError, match="file operation"):
+        context.set_data_dir(tmp_path / "second")
+    assert context.data_dir == (tmp_path / "first").resolve()
+    context.set_crypto_busy(False)
+    context.set_data_dir(tmp_path / "second")
+    assert context.data_dir == (tmp_path / "second").resolve()

@@ -85,3 +85,12 @@ def test_x25519_recipient_does_not_require_ed25519_signing_key():
     assert chosen.protect == ("owner",)
     assert chosen.recipients == ("owner", "receiver")
     assert chosen.open == ("expired_receiver", "owner", "receiver")
+
+
+def test_legacy_secp256k1_only_identity_remains_available_to_open_v1():
+    entries = [entry("legacy_alice", "secp256k1", status="retired"),
+               entry("revoked_legacy", "secp256k1", status="revoked")]
+    chosen = guided_profiles(StubKeyService([]), entries, now=NOW)
+    assert chosen.protect == ()
+    assert chosen.recipients == ()
+    assert chosen.open == ("legacy_alice",)

@@ -83,6 +83,8 @@ class DesktopContext(QObject):
         new_path = self._normalize(value)
         if new_path == self._data_dir:
             return
+        if self._crypto_busy:
+            raise ValueError("Finish the current file operation before switching vault folders.")
         self._data_dir = new_path
         self.select_profile(None)
         if self._persist:
