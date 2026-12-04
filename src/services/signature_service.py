@@ -18,10 +18,18 @@ class SignatureService:
         self.vault_service = vault_service
 
     def verify_document(self, container: dict) -> dict:
+        """Verify legacy v1 and X25519 v2 signatures against the D6 registry.
+
+        The common signature_manager entry point applies version-aware Ed25519
+        verification and trusted signer status (active/retired, not revoked).
+        No secp256k1 signing key is required for either format.
         """
-        Verifies the signature and the D6 status of the signer automatically.
-        Returns a dictionary with the result for the UI to display.
-        """
+        if not isinstance(container, dict) or not container:
+            return {
+                "status": "REJECTED",
+                "signer_id": "Unknown",
+                "message": "Invalid document format: expected a non-empty JSON object.",
+            }
         try:
             # Get the D6 registry (this requires the Vault to be unlocked)
             registry = self.vault_service.registry()
