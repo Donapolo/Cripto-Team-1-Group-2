@@ -477,3 +477,35 @@ Cripto-Team-1-Group-2/
 
 **Documentation is a shared responsibility of the entire team.** Each member contributes to the design and security discussion for their implementation.
 
+---
+
+## 10. Final Security Documentation
+
+### 10.2 Threat model summary (D1)
+
+| Asset | Plausible adversary/action | Security objective and implemented boundary |
+|---|---|---|
+| Document contents | Attacker copies or intercepts an encrypted JSON container | Confidentiality by AES-256-GCM; only a recipient with the corresponding private key can recover the DEK |
+| File and security metadata | Attacker edits ciphertext, nonce, algorithms, signer ID or recipients | v2 Ed25519 signature covers the defined container body, and AES-GCM authenticates the specified AAD |
+| Sender authenticity | Attacker substitutes a signed file or impersonates a sender | Verify Ed25519 using a public key identified through the authenticated local registry before unlocking or decrypting |
+| Private keys | Attacker copies a keystore or encrypted backup | Private-key material is encrypted with Scrypt-derived AES-256-GCM keys; copying the file alone does not reveal plaintext |
+| Key state and recipient policy | Attacker changes a key from revoked to active | Registry HMAC-SHA256 detects unauthorized changes when registry integrity is checked |
+| Saved/recovered output | Attacker supplies an unsafe destination or an existing file | Application service creates output with exclusive creation (`xb`) rather than overwriting an existing file |
+
+**Assumptions:** The OS random generator works as intended; signing and recipient public keys are genuinely bound to the expected user; users keep passwords secret; the local endpoint is not actively monitored by malware during unlocking; required crypto libraries behave as specified. The storage medium and transferred containers need not be trusted.
+
+**Outside the implemented guarantee:** A compromised OS/session, weak passwords, destructive deletion of storage, long-term key secrecy after exfiltration, independent public-key certification, global replay prevention and strong anti-rollback protection.
+
+### 10.5 Key management strategy (D6)
+
+1. **Generation:** `VaultService.init_user` creates a new X25519 and Ed25519 key pair per profile. New secp256k1 generation is disabled at the service level; legacy keys remain readable for v1 recovery.
+2. **Storage:** Each 32-byte private key is password-encrypted inside a structured keystore. The default Scrypt settings in `secure_keystore.py` are `N=65536` (2^16), `r=8`, `p=1`, derived key length 32 bytes, with a 16-byte random salt. AES-256-GCM uses a fresh 12-byte nonce. Parameters and identity metadata are protected as AAD.
+3. **Access:** A profile password is requested when a private key is needed. A separate `registry_password` authenticates the registry; unlocking the registry does not itself disclose the plaintext private keys.
+4. **Key lifecycle:** Registry records identify key type, owner, status and dates. The policy supports active, retired, expired and revoked key states; rotation replaces active keys while retaining historical access when permitted. Revocation blocks policy-aware use, with narrowly scoped recovery controls where implemented.
+5. **Backup and restore:** Backups contain encrypted keystore objects, not plaintext keys. Restoring must preserve key identity and be authenticated when the key is unlocked. Full-vault backup/restore also protects registry continuity; restore is not a substitute for a strong password.
+6. **Compromise response:** Revoke an exposed key, generate a replacement, redistribute trusted public-key information, and re-encrypt previously exposed documents where necessary. Revocation cannot invalidate an offline copy of a key that an attacker already possesses.
+
+**Boundaries:** The registry uses HMAC but a valid older authenticated registry may still be rolled back without an external trusted anchor. A stolen keystore with a weak password can be subjected to offline guessing. Python cannot guarantee immediate zeroization of all secrets in process memory.
+
+**Evidence:** `src/crypto/secure_keystore.py`, `src/crypto/key_lifecycle.py`, `src/crypto/key_backup.py`, `src/services/key_service.py`, `src/services/vault_service.py`, `Documentacion/D6_Backup_Lifecycle.md`.
+
