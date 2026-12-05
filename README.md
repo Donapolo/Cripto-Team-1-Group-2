@@ -13,6 +13,8 @@
 
 The system implements a client-side Secure Document Vault with a zero-trust approach to transit and storage. File encryption, signing, and private-key operations run on the local endpoint before a protected container is shared. The endpoint itself is a trusted assumption, not a defense against a compromised host.
 
+**Current integrated application (post-D6):** The project now provides a **Python/PySide6 desktop application** with guided **Protect a File**, **Open a Protected File**, and **Security & Recovery** workflows. New containers use **AES-256-GCM + X25519/HKDF-SHA256 + Ed25519**. Each new user profile has **two independent key pairs** (X25519 for file access and Ed25519 for signatures); existing secp256k1 keys remain available only for recovery of historical v1 documents. Sections D2–D6 below preserve the original development history while noting the current implementation where necessary.
+
 ![System Architecture & Trust Boundaries](Documentacion/arquitecture.png)
 
 ### Trust Boundaries
@@ -20,8 +22,11 @@ The system implements a client-side Secure Document Vault with a zero-trust appr
 - **Untrusted Boundary (Transit & Cloud Storage):** Network transmission channels, cloud hosting providers, external disk persistence, and active adversaries (Man-in-the-Middle).
 
 ### Core Components
-- **`HybridVault`:** High-level orchestrator coordinating the encryption pipeline, recipient governance, and decryption workflows.
-- **`ECIESKeyManager`:** Manages secp256k1 recipient keys and ECIES data-encryption-key (DEK) wrapping/unwrapping; D6 also integrates password-protected keystore access.
+- **`HybridVault` (`src/crypto/hybrid_vault.py`):** Implements the current v2 hybrid encryption flow and retains v1 decryption support.
+- **`ECIESKeyManager`:** Historical v1/D3 component for secp256k1/ECIES; retained for existing encrypted documents rather than new v2 profiles.
+- **`x25519_envelope.py`:** Wraps the per-file DEK independently for each v2 recipient using ephemeral X25519, HKDF-SHA256, and AES-256-GCM.
+- **`VaultService` / `KeyService` (`src/services/`):** Provide policy-aware Protect/Open operations and authenticated profile, key, and backup management.
+- **`desktop/`:** PySide6 application with guided Protect/Open pages, password dialogs, and a worker thread for cryptographic operations.
 - **`aad_builder.py`:** Constructs canonical metadata, domain-separated Additional Authenticated Data (AAD), and the canonical signing payload.
 - **`signature_manager.py`:** Manages Ed25519 key generation, digital signing, and signature verification.
 - **`Canonical JSON Container`:** Standardized hex-encoded container with metadata, recipients, nonce, ciphertext, authentication tag, `signature`, and `signer_id`.
@@ -48,6 +53,9 @@ The system implements a client-side Secure Document Vault with a zero-trust appr
 ## 3. Phase 2: Multi-Recipient Hybrid Vault (Deliverable D3)
 
 ### Hybrid Encryption Mechanics
+
+> **Historical D3/v1 design:** This section describes the original secp256k1/ECIES mechanism and its original container schema. It remains in the README to document the project evolution and legacy compatibility. **New files are protected with the v2 X25519 design described below.**
+
 - **Bulk Payload Encryption:** A fresh, single-use 256-bit Data Encryption Key (DEK) encrypts the bulk file once via AES-256-GCM, avoiding $O(N)$ storage overhead.
 - **Key Encapsulation (ECIES):** The DEK is independently encapsulated for each authorized recipient using ephemeral-static Diffie-Hellman over the **secp256k1** elliptic curve.
 - **Deterministic Lookup:** Fast $O(1)$ recipient identification via alphanumeric `id` (max 64 chars) and a canonical SHA-256 fingerprint (`key_id`) computed over the 33-byte compressed public key.
@@ -87,6 +95,16 @@ The container adheres to a deterministic, hex-encoded JSON schema:
 - Any attempt to tamper with ciphertext, modify recipient IDs, alter wrapped keys, reorder entries, or inject unauthorized recipients causes GHASH tag mismatch.
 - Decryption aborts immediately, raising an `IntegrityError` without releasing plaintext.
 
+### Current Hybrid Encryption (v2 — X25519)
+
+For new files, `VaultService.protect_file()` generates a fresh 256-bit **DEK** and encrypts the document once with **AES-256-GCM**. For each recipient (for example, Alice and Bob), a new ephemeral **X25519** key agreement derives a wrapping key through **HKDF-SHA256**; the DEK is then wrapped separately for that recipient. The application requires **at least two distinct recipients**; the guided workflow also includes the owner among them.
+
+The v2 JSON container has top-level `version: 2`, `kem: "X25519-HKDF-SHA256"`, `cipher: "AES-256-GCM"`, `metadata`, `recipients`, `nonce`, `ciphertext`, `tag`, `signer_id`, and `signature`. Each recipient entry identifies their `id` and `key_id`, plus the `ephemeral_public_key`, `wrap_nonce`, and `wrapped_dek` needed to recover the DEK. Metadata and recipient entries are bound to authenticated encryption (AAD), and the security-relevant container data is signed with **Ed25519**.
+
+**Opening a file:** `VaultService.open_file()` validates the container, checks the authenticated key registry, and **verifies the Ed25519 signature before requesting the recipient key password**. It then checks that the recipient is authorized, unlocks the corresponding private key, unwraps the DEK, and decrypts the document. Invalid signatures, revoked identities, unauthorized recipients, or tampering are rejected without writing a recovered file. v1 remains supported for signed historical containers when the corresponding legacy keys are available.
+
+*Implementation note:* The current v2 format uses its **top-level** `version`, `kem`, and `cipher` fields to select the active algorithms; some nested metadata labels are inherited from the original D3 format. Do not use those legacy metadata labels to identify the new cryptographic implementation.
+
 ---
 
 ## 4. Phase 3: Midterm Verification & Quality Assurance (Deliverable D4)
@@ -100,8 +118,8 @@ At the D4 milestone, the automated suite reported **84 passing tests**. The orig
 - `test_hybrid_encryption.py` (4 tests): Multi-recipient key wrapping and duplicate ID rejection.
 - `test_decrypt.py` & `test_roundtrip.py` (39 tests): Full end-to-end symmetric and hybrid roundtrip cycles.
 
-### Live Demonstration Matrix (`tests/demo_d4.py`)
-The verification script exercises all 4 mandatory evaluation scenarios:
+### Live Demonstration Matrix (D4 milestone)
+The original demonstration covered the 4 mandatory evaluation scenarios below. The historical `tests/demo_d4.py` script is not included in the current repository snapshot; the integrated test suite covers the security behaviors:
 1. **Scenario 1 (Valid Encryption & Decryption):** Alice encrypts a confidential PDF; Alice verifies and restores the plaintext with bit-level fidelity.
 2. **Scenario 2 (Multi-Recipient Sharing):** Bob decrypts the exact same container using his independent private key without payload re-encryption.
 3. **Scenario 3 (Non-Recipient Rejection):** Carol (unauthorized user with a valid keypair) attempts decryption; access is immediately denied.
@@ -172,7 +190,7 @@ D6 protects private keys at rest, enables encrypted backup and recovery, and int
 - **Default Scrypt parameters:** `N=65536` (`2^16`), `r=8`, `p=1`, `dklen=32` bytes. Parameters are stored alongside the encrypted key so the KEK can be re-derived on recovery.
 - **Encryption:** **AES-256-GCM**, using a fresh **12-byte nonce**. The stored `encrypted_private_key` value contains the encrypted 32-byte private key **and the 16-byte GCM authentication tag**, encoded in hexadecimal.
 - **Authenticated metadata:** Keystore version, `key_id`, algorithm, usage, creation timestamp, KDF parameters, and salt are bound as AES-GCM Additional Authenticated Data (AAD).
-- **Supported algorithms and purposes:** `secp256k1` for decryption and `Ed25519` for signing. A mismatched key purpose or `key_id` is rejected.
+- **Supported algorithms and purposes:** `X25519` for current decryption, `Ed25519` for signing, and `secp256k1` for legacy v1 decryption. A mismatched key purpose or `key_id` is rejected.
 - **Identity:** The `key_id` is a SHA-256 fingerprint derived from the corresponding public key; the key recovered from a keystore is checked against this identity.
 - **KDF safety limits:** Scrypt parameters are validated before derivation (including a **256 MiB estimated memory ceiling**) to reject resource-exhaustion settings in manipulated keystores.
 - **Password policy:** Passwords are not written to the keystore. Private keys are decrypted only when necessary and are not cached indefinitely by these modules. Python cannot guarantee complete erasure of secret material from RAM.
@@ -186,7 +204,7 @@ The following is an **illustrative schema**, not a usable key or real credential
   "metadata": {
     "version": "1.0",
     "key_id": "<64-character lowercase SHA-256 fingerprint>",
-    "algorithm": "secp256k1",
+    "algorithm": "X25519",
     "usage": "decryption",
     "created_at": "<UTC timestamp>",
     "user_id": "alice"
@@ -204,7 +222,7 @@ The following is an **illustrative schema**, not a usable key or real credential
 }
 ```
 
-`user_id` is optional; the other fields shown are required. For Ed25519 keys, use `"algorithm": "Ed25519"` and `"usage": "signing"`.
+`user_id` is optional; the other fields shown are required. For Ed25519 keys, use `"algorithm": "Ed25519"` and `"usage": "signing"`. Existing secp256k1 keystores use `"algorithm": "secp256k1"` and `"usage": "decryption"` and are retained for legacy v1 recovery.
 
 The public API includes `create_keystore`, `save_keystore`, `load_keystore`, and `decrypt_private_key`. The integration in [`src/crypto/key_manager.py`](src/crypto/key_manager.py) and `decrypt_hybrid_with_keystore` in [`src/crypto/hybrid_vault.py`](src/crypto/hybrid_vault.py) uses this protected storage. During decryption, the container's **sender signature is verified before a password prompt**, then the recipient's `key_id` is compared with the keystore, and only then is the private key unlocked.
 
@@ -263,7 +281,7 @@ Security assumptions: the endpoint, OS random number generator, required librari
 ### 6.5 D6 Required Scenarios and Integration Demo
 
 **Acceptance tests:** [`tests/test_d6_integration.py`](tests/test_d6_integration.py)  
-**Live demonstration:** [`tests/demo_d6.py`](tests/demo_d6.py)
+**Live demonstration (historical D6 milestone):** `tests/demo_d6.py` was used for earlier validation but is not included in the current repository snapshot.
 
 The automated D6 acceptance scenarios cover:
 
@@ -275,7 +293,7 @@ The automated D6 acceptance scenarios cover:
 
 The integration tests and demo additionally exercise **D3 multi-recipient hybrid encryption, D5 signatures, D6 restored-key decryption, tamper rejection before password entry, revoked-key denial, explicit recovery mode, and HMAC-protected registry integrity**.
 
-**Verified team test results (Windows, integrated `Iterartion1`, November 15, 2026):**
+**Historical D6 test results (Windows, integrated `Iterartion1`, November 15, 2026):**
 
 ```text
 python -m pytest -v
@@ -286,7 +304,7 @@ RESULT: 5/5 mandatory D6 scenarios PASS
 RESULT: Real D3 + D5 + D6 integration PASS
 ```
 
-These results document the team's observed execution on the integrated branch; times and test counts may change as the project evolves. The full hybrid demo reports `NOT VERIFIED` instead of `PASS` when its `eciespy`/`coincurve` dependencies are missing.
+These results document the earlier D6 milestone. **Final desktop integration (Windows, December 4, 2026):** `python -m pytest -q` → **320 passed, 1 skipped, 0 failed**. The one skipped case requires Windows permissions for symlink creation. Manual testing also confirmed a real Alice-to-Bob PDF roundtrip with matching SHA-256 hashes, rejection of tampered containers, wrong-password handling, cancellation, and vault lock/unlock behavior. The full hybrid demo reports `NOT VERIFIED` instead of `PASS` when its `eciespy`/`coincurve` dependencies are missing.
 
 For implementation details, see [`Documentacion/D6_Backup_Lifecycle.md`](Documentacion/D6_Backup_Lifecycle.md), alongside the [D5 design notes](Documentacion/READMED5.md) and the earlier documents under `Documentacion/`.
 
@@ -298,7 +316,7 @@ For implementation details, see [`Documentacion/D6_Backup_Lifecycle.md`](Documen
 
 - **Python 3.10+**
 - `venv` (included with most Python installations)
-- Dependencies in [`requirements.txt`](requirements.txt): `cryptography`, `eciespy`, `coincurve`, and `pytest`
+- Core dependencies in [`requirements.txt`](requirements.txt): `cryptography`, `eciespy`, `coincurve`, and `pytest`. **For the desktop interface**, install the additional dependencies from [`requirements-desktop.txt`](requirements-desktop.txt) (including PySide6).
 
 ### Installation
 
@@ -341,6 +359,36 @@ source venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
+**5. Install the desktop interface dependencies (for GUI use)**
+
+```bash
+python -m pip install -r requirements-desktop.txt
+```
+
+### Running the Desktop Application
+
+From the repository root, run:
+
+```bash
+python -m desktop
+```
+
+In the application: use **Settings** to choose the local vault directory; unlock or initialize the vault in **Security & Recovery**; create Alice and Bob (each receives an Ed25519 signing key pair and an X25519 access key pair); then use **Protect a File** and **Open a Protected File**. The protected output is a signed JSON container; the recovered document is written to a separate filename without overwriting an existing file.
+
+For an optional Windows executable build, the repository includes `packaging/build_windows.ps1` (PyInstaller). Build and validate the resulting executable in your own Windows environment; a successful Python test suite does not by itself verify packaging.
+
+### Command-Line Interface
+
+The CLI remains available with `python -m src.cli --help`. For example, the current default `init-user` mode generates **both X25519 and Ed25519** through `VaultService`:
+
+```powershell
+python -m src.cli init-user --user alice
+python -m src.cli init-user --user bob
+python -m src.cli list-keys
+```
+
+Passwords are requested interactively rather than supplied as arguments. **Known CLI limitation:** the `--algorithm` options for `init-user` and `rotate-key` still advertise historical secp256k1 choices and omit X25519, while the current service disallows generating new secp256k1 profiles. Use the default `init-user` mode or the desktop interface for new profiles until CLI argument choices are synchronized.
+
 ### Running the Tests
 
 From the repository root:
@@ -359,17 +407,16 @@ python -m pytest -v tests/test_secure_keystore.py tests/test_d6_access.py
 python -m pytest -v tests/test_key_backup.py tests/test_key_lifecycle.py
 ```
 
-### Live Demonstrations
+### Reproducible Security Demonstrations
+
+The earlier D4/D6 milestone scripts (`tests/demo_d4.py` and `tests/demo_d6.py`) are described in the historical sections but **are not present in the current checkout**. For repeatable security demonstrations, run the existing integration and regression tests instead:
 
 ```bash
-# D4: hybrid encryption verification
-python tests/demo_d4.py
-
-# D6: five mandatory key-management scenarios plus real D3 + D5 + D6 workflow
-python tests/demo_d6.py
+python -m pytest -v tests/test_d6_integration.py
+python -m pytest -v tests/test_pr41_regressions.py tests/test_guided_v2_desktop.py
 ```
 
-The D6 demo creates **temporary test keys, passwords, keystores, a registry, and backups** and removes the temporary files when finished. It uses smaller permitted Scrypt parameters for repeatable tests; normal keystore creation uses the stronger defaults stated above. The demo is a reproducible test demonstration, not an interactive user-facing application.
+These tests exercise private-key access, authenticated sharing, v1 compatibility, v2 document roundtrips, and rejection cases. For an interactive demonstration, launch `python -m desktop` and use two test profiles in the guided Protect/Open flow.
 
 ---
 
@@ -379,11 +426,21 @@ The D6 demo creates **temporary test keys, passwords, keystores, a registry, and
 Cripto-Team-1-Group-2/
 ├── README.md
 ├── requirements.txt
+├── requirements-desktop.txt
 ├── pytest.ini
+├── packaging/build_windows.ps1
+├── desktop/                       # Current PySide6 application
+│   ├── app.py                     # Desktop startup
+│   ├── ui/views/                  # Home, Protect, Open, Security & Recovery
+│   ├── guided_operations.py       # Guided Protect/Open preflight
+│   └── workers/crypto_worker.py   # Background cryptographic worker
 ├── src/
+│   ├── cli.py                     # Command-line interface
+│   ├── services/                  # KeyService, VaultService, SignatureService
 │   └── crypto/
 │       ├── aad_builder.py           # Canonical metadata, AAD and signing payload
 │       ├── vault_encryption.py      # D2 symmetric AES-GCM encryption
+│       ├── x25519_envelope.py      # Current v2 recipient DEK wrapping
 │       ├── key_manager.py           # ECIES keys and D6 keystore integration
 │       ├── hybrid_vault.py          # D3/D5 vault and D6 password-based access
 │       ├── signature_manager.py     # D5 Ed25519 signatures
@@ -391,14 +448,14 @@ Cripto-Team-1-Group-2/
 │       ├── key_backup.py           # D6 backup and restoration
 │       └── key_lifecycle.py        # D6 registry, rotation and revocation
 ├── tests/
-│   ├── demo_d4.py
-│   ├── demo_d6.py
 │   ├── test_secure_keystore.py
 │   ├── test_d6_access.py
 │   ├── test_key_backup.py
 │   ├── test_key_lifecycle.py
 │   ├── test_d6_integration.py
-│   └── ...                         # Tests for earlier deliverables
+│   ├── test_guided_v2_desktop.py   # Guided end-to-end v2 UI
+│   ├── test_guided_completion_feedback.py
+│   └── ...                         # Legacy and current regression tests
 └── Documentacion/
     ├── arquitecture.png
     ├── README.md
@@ -415,6 +472,8 @@ Cripto-Team-1-Group-2/
 | **Jesús Eduardo Paz Rosas** (`JeedPR`) | Integration of keystore access with the ECIES key manager and signed hybrid vault; access-control tests. |
 | **Yukioayax Canek Gabriel Hernández** (`YukiGab`) | Encrypted backup/restore, key lifecycle and registry integrity, and related tests. |
 | **Armando Vázquez Apolonio** (`Donapolo`) | D6 acceptance/integration tests and executable demonstration. |
+
+**Post-D6 desktop / 25519 integration:** Jonathan contributed the v2 X25519 service and legacy recovery checks; Yuki updated the two-pair profile policy and key-management UI; Jesús strengthened Ed25519 verification and D6 policy tests; Armando integrated guided Protect/Open UX and its regression tests.
 
 **Documentation is a shared responsibility of the entire team.** Each member contributes to the design and security discussion for their implementation.
 
