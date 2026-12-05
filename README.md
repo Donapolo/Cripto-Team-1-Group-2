@@ -496,6 +496,61 @@ Cripto-Team-1-Group-2/
 
 **Outside the implemented guarantee:** A compromised OS/session, weak passwords, destructive deletion of storage, long-term key secrecy after exfiltration, independent public-key certification, global replay prevention and strong anti-rollback protection.
 
+### 10.3 Cryptographic design decisions (D2, D3 and D5)
+
+| Control | Design | Why it is used |
+|---|---|---|
+| Symmetric encryption | AES-256-GCM, fresh 32-byte DEK per document; random 12-byte content nonce | Encrypt large documents efficiently with authenticated encryption |
+| Access for multiple recipients | Ephemeral X25519 key agreement, HKDF-SHA256 and AES-GCM wrapping of the DEK | Encrypt document contents only once while restricting DEK recovery by recipient |
+| Signatures | Ed25519, signing the canonical v2 container body | Bind sender identity to ciphertext, metadata and recipient configuration |
+| Sender identity | `signer_id = SHA-256(raw Ed25519 public key)` | Deterministic signer fingerprint, resolved against trusted registry entries |
+| Recipient identity | `key_id = SHA-256(raw X25519 public key)` | Match a recipient's selected private key to a recipient entry |
+| Key-at-rest protection | Scrypt-derived key + AES-256-GCM and authenticated metadata | Discourage offline password guessing and detect keystore tampering |
+| Registry integrity | Password-derived HMAC-SHA256 over canonical registry data | Detect unauthorized edits to key status and trusted public-key records |
+| Legacy recovery | Read/verify v1 containers using ECIES/secp256k1 and Ed25519 | Preserve access to older protected documents without generating new legacy profiles |
+
+**Protect (v2):** select the sender's active Ed25519 key and authorized X25519 recipients → retrieve password-protected signing key → create DEK and recipient envelopes → encrypt content with AEAD → attach metadata and signed container body → write a new output file.
+
+**Open (v2):** parse container → check signer against local registry and verify Ed25519 signature → enforce lifecycle policies and find recipient entry → request that recipient's private-key password → recover DEK via X25519/HKDF/AES-GCM → authenticate and decrypt content → write only to a previously unused output path.
+
+**Why authenticate before decrypting?** The app rejects modified or untrusted containers without using an authorized recipient's private key to decrypt them. AES-GCM then authenticates the encrypted content and associated data independently. The metadata and recipient IDs are visible in the JSON; authentication is not the same as metadata confidentiality.
+
+**Important v1/v2 difference:** The legacy D5 signature code hashes the canonical v1 payload with SHA-256 and signs that digest with Ed25519. The **current v2** code signs the domain-separated canonical payload **directly** with Ed25519, without an extra explicit SHA-256 pre-hash. These conventions must not be mixed when reproducing signatures.
+
+**Evidence:** `src/crypto/hybrid_vault.py`, `src/crypto/x25519_envelope.py`, `src/crypto/signature_manager.py`, `src/services/vault_service.py`.
+
+### 10.4 Canonicalization strategy
+
+Canonicalization is the procedure for making the same structured security information correspond to the **same byte sequence** before it is authenticated or signed. Without it, innocuous JSON differences (whitespace, object key order) could produce inconsistent integrity checks; conversely, undefined fields might be interpreted differently by separate components.
+
+#### 10.4.1 Current v2 document container
+
+In `src/crypto/hybrid_vault.py`, `_canonical_json_bytes` uses:
+
+```python
+json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+```
+
+Object keys are sorted lexicographically; insignificant spaces are omitted; Python's default `ensure_ascii=True` escapes non-ASCII characters. Recipient entries are **sorted by recipient user ID when a container is created**, but the recipient array's sequence is *preserved* in the AAD and signature. Verification should never reorder a received array: changing recipient order changes the authenticated bytes.
+
+**v2 AAD** is `b"vault-v2-aad\x00" + canonical_json(...)`, where the JSON contains exactly the configured `version`, `kem`, `cipher`, `metadata` and `recipients`. This binds recipient envelopes and descriptive metadata to AES-GCM decryption.
+
+**v2 signing payload** is `b"vault-v2-signature\x00" + canonical_json(...)` and covers `version`, `kem`, `cipher`, `metadata`, `recipients`, `nonce`, `ciphertext`, `tag` and `signer_id`. The signature does **not** sign its own `signature` field. The different domain prefixes prevent cross-protocol confusion between AES-GCM AAD and digital-signature payloads.
+
+The container is stored as JSON with binary data represented by hexadecimal strings. The application computes the signature over the **canonical selected fields**, not over the literal indentation or textual byte sequence of the entire saved JSON file.
+
+#### 10.4.2 Historical v1 convention
+
+`src/crypto/aad_builder.py` uses `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)` with `vault-d3-aad/v1\x00` for AAD and `vault-d5-signature/v1\x00` for signing. Its validator requires lowercase canonical hexadecimal for several v1 fields and exact structural keys. This is not identical to the v2 schema or domain prefixes.
+
+#### 10.4.3 Keystore and lifecycle registry
+
+- **Keystore:** `secure_keystore.py` canonicalizes the metadata, Scrypt parameters and salt using sorted, compact JSON, then prefixes the AAD with `vault-d6-keystore/v1\x00`. These fields are authenticated with AES-GCM when the private key is unlocked.
+- **Registry:** `key_lifecycle.py` canonicalizes the unsealed registry data and authenticates it with an HMAC-SHA256 key derived from the registry password. The MAC is separate from the serialized object and is validated on load.
+- **Backup:** `key_backup.py` computes a SHA-256 checksum over canonical keystore JSON to detect accidental changes, but that checksum is **not a keyed authenticator**; it does not replace AES-GCM validation when a key is unlocked.
+
+**Canonicalization caveat:** Current v2 `validate_v2_container` checks required field presence and algorithm values, but does **not** reject every unexpected top-level field or enforce all nested canonical-hex/type constraints. Those extra fields are not included in the defined signing payload. Code consuming new fields must not treat them as authenticated without extending the signed schema. See finding **F-02**.
+
 ### 10.5 Key management strategy (D6)
 
 1. **Generation:** `VaultService.init_user` creates a new X25519 and Ed25519 key pair per profile. New secp256k1 generation is disabled at the service level; legacy keys remain readable for v1 recovery.
