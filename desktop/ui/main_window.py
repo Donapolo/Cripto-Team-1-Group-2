@@ -185,7 +185,7 @@ class MainWindow(QMainWindow):
                 self._advanced_buttons.append(button)
                 button.setVisible(False)
 
-        footnote = QLabel("D2–D6  ·  Local application")
+        footnote = QLabel("Secure Document Vault  ·  Desktop Edition")
         footnote.setObjectName("MutedText")
         footnote.setStyleSheet("font-size:11px;")
         layout.addWidget(footnote)
