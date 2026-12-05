@@ -138,7 +138,8 @@ D5 adds digital signatures to the existing hybrid encryption system to verify th
 - **Container Structure:** Updated to include `signature` and `signer_id`.
 - **Signed Data:** Metadata, recipients, nonce, ciphertext, authentication tag, and signer ID.
 - **Signer Identification:** SHA-256 fingerprint of the Ed25519 public key.
-- **Signing Process:** The canonical payload is hashed with SHA-256 and the digest is signed using Ed25519, which also uses SHA-512 internally.
+- **Signing Process:** The canonical payload is hashed with SHA-256 and the digest is signed using Ed25519, which also uses SHA-512 internally. 
+(Note: This describes the historical v1 behavior. The current v2 implementation signs the canonical payload directly with Ed25519 without a pre-hash, as detailed in Section 10.3).
 
 ### Encryption & Verification Workflow
 
@@ -177,6 +178,7 @@ Additional tests cover JSON serialization, invalid signatures, and Fail-Closed b
 At the D5 milestone, trusted signer keys had to be supplied externally, and persistent key management and revocation were not yet included. D6 adds a password-protected keystore and an authenticated lifecycle registry. **Replay protection and authenticated rollback prevention are still outside the current implementation**.
 
 ---
+
 
 ## 6. Phase 5: Secure Key Management (Deliverable D6)
 
@@ -564,3 +566,23 @@ The container is stored as JSON with binary data represented by hexadecimal stri
 
 **Evidence:** `src/crypto/secure_keystore.py`, `src/crypto/key_lifecycle.py`, `src/crypto/key_backup.py`, `src/services/key_service.py`, `src/services/vault_service.py`, `Documentacion/D6_Backup_Lifecycle.md`.
 
+### 10.6 Security audit findings — internal review
+
+The following observations are based on a **source-code review of the supplied snapshot plus test and manual-demo evidence**. They should not be described as third-party audit results. “Confirmed” here refers to a code path or a recorded test, not a formal security proof.
+
+| ID | Observation | Assessment | Evidence / recommended action |
+|---|---|---|---|
+| F-01 | v2 verifies the Ed25519 signature and registry trust/policy before private-key unlock; AES-GCM authenticates the recovered document | **Implemented control** | `src/services/vault_service.py::open_file`, `src/crypto/hybrid_vault.py::verify_v2_container`; keep regression tests for tampered ciphertext, metadata and signers |
+| F-02 | v2 top-level validator requires known fields but does not reject all extras or fully validate every nested encoding before cryptographic verification | **Hardening opportunity** | `src/crypto/hybrid_vault.py::validate_v2_container`; add strict schema and canonical encoding checks, with negative tests for extra fields and malformed nested values |
+| F-03 | v2 uses top-level `version=2` and X25519, but its `metadata` is built by a helper with inherited v1 version and ECIES wrap labels | **Format consistency issue** | `src/crypto/hybrid_vault.py::encrypt_hybrid` + `src/crypto/aad_builder.py::build_metadata`; adopt explicit v2 metadata in a coordinated format migration with backwards-compatible readers |
+| F-04 | Some CLI `--algorithm` help choices still present legacy secp256k1 options inconsistent with the v2 service restriction | **Usability/documentation issue** | `src/cli.py` vs. `src/services/vault_service.py::init_user`; align the CLI parser and add tests for supported options |
+| F-05 | Registry HMAC protects integrity but not rollback to a previous *valid* registry copy | **Residual threat** | `src/crypto/key_lifecycle.py`; consider trusted monotonic storage or an authenticated external state anchor |
+| F-06 | Password-protected keystores resist direct file disclosure but remain susceptible to offline attacks on weak passwords | **Residual threat** | `src/crypto/secure_keystore.py`; require strong passphrases, restrict backups, and consider user-facing password-strength guidance |
+| F-07 | Local endpoint compromise and already exfiltrated private keys are outside the protection provided by local file encryption and logical revocation | **Residual threat** | D1 boundary and key lifecycle design; document operational compromise response and limits |
+| F-08 | Verified output paths are created exclusively without silently replacing existing files | **Implemented control** | `src/services/vault_service.py::_write_new_file` and `tests/test_guided_completion_feedback.py` |
+
+**Scope and status:** These are documented findings and recommendations, **not assertions that every hardening item has been fixed**. This snapshot has not been independently penetration-tested or certified. Findings F-02 through F-07 should be tracked as technical limitations, follow-up improvements or accepted risks rather than silently marked “passed.”
+
+### 10.8 Known limitations and future audit work
+
+Before a real-world production release, prioritize strict v2 parsing/extension rules, coordinated version metadata, CLI argument alignment, stronger password and key-provenance policies, rollback resistance, dependency review, and independent testing of hostile inputs and OS-specific behavior. Avoid claiming that no security issues remain simply because the existing test suite passes.
