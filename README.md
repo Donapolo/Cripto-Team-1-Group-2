@@ -179,6 +179,7 @@ At the D5 milestone, trusted signer keys had to be supplied externally, and pers
 
 ---
 
+
 ## 6. Phase 5: Secure Key Management (Deliverable D6)
 
 D6 protects private keys at rest, enables encrypted backup and recovery, and introduces explicit lifecycle rules for encryption and signing keys. It builds on D3 hybrid encryption and D5 sender authentication rather than replacing them.

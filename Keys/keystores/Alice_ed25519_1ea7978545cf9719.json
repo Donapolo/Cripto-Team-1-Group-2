@@ -1,0 +1,20 @@
+{
+  "encrypted_private_key": "e25c7dfd3a6fcd323155fd10b75976dabfb9da329e174e1dc2714e09e1f5e95f7c24d92f9b4dba4373381cbc0dada1ad",
+  "kdf_parameters": {
+    "algorithm": "scrypt",
+    "dklen": 32,
+    "n": 65536,
+    "p": 1,
+    "r": 8
+  },
+  "metadata": {
+    "algorithm": "Ed25519",
+    "created_at": "2026-12-06T00:27:33Z",
+    "key_id": "1ea7978545cf97196fedd0569ae8916a14e916d9a9f995ceb0bef9de308ee8c8",
+    "usage": "signing",
+    "user_id": "Alice",
+    "version": "1.0"
+  },
+  "nonce": "b560da5a256142aefb8f48e0",
+  "salt": "654b65faf6c08d4cf5c5a7620192e070"
+}

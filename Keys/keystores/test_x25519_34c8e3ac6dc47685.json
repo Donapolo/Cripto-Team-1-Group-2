@@ -1,0 +1,20 @@
+{
+  "encrypted_private_key": "014013d3a0364c90087b3617c2e4d3807a37fba5f03722994be8e161d30f6c06d23e48f9783fc51c0762dd88c6a7c562",
+  "kdf_parameters": {
+    "algorithm": "scrypt",
+    "dklen": 32,
+    "n": 65536,
+    "p": 1,
+    "r": 8
+  },
+  "metadata": {
+    "algorithm": "X25519",
+    "created_at": "2026-12-06T00:29:33Z",
+    "key_id": "34c8e3ac6dc47685e1f3f51ff387c4807038466189fed895520c0b9428feeece",
+    "usage": "decryption",
+    "user_id": "test",
+    "version": "1.0"
+  },
+  "nonce": "a143f4889881fbf881df5679",
+  "salt": "ffb1d21078dffdfc391223e1db1e4ef4"
+}
