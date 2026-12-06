@@ -7,6 +7,18 @@
 - Armando Vázquez Apolonio (`Donapolo`)
 - Yukioayax Canek Gabriel Hernández (`YukiGab`)
 
+### Quick Start — Windows Desktop
+
+Run these commands from the repository root after installing **Python 3.10+** (Python 3.11 was used for the final Windows tests). They use the Python installation available in PowerShell, as in the verified Windows demonstration:
+
+```powershell
+python -m pip install -r requirements-desktop.txt
+python -m pip check
+python -m desktop
+```
+
+The application opens the **Secure Document Vault** desktop interface. For first-time setup, Alice/Bob file-sharing examples and troubleshooting, see [Section 7 — Setup & Execution Instructions](#7-setup--execution-instructions). For the class demonstration, run the desktop application directly from Python.
+
 ---
 
 ## 1. System Architecture & Trust Boundaries
@@ -125,6 +137,8 @@ The original demonstration covered the 4 mandatory evaluation scenarios below. T
 3. **Scenario 3 (Non-Recipient Rejection):** Carol (unauthorized user with a valid keypair) attempts decryption; access is immediately denied.
 4. **Scenario 4 (Tampering & Fail-Closed Enforcement):** Tampering with ciphertext bits and altering recipient headers triggers GHASH mismatch and raises `IntegrityError`.
 
+For the final desktop and v2 integration tests, see [Section 10.7 — Verification Evidence](#107-verification-evidence--desktop-and-integration). The original 84-test result above is a **historical D4 milestone**, not the final suite count.
+
 ---
 
 ## 5. Phase 4: Digital Signatures & Authentication (Deliverable D5)
@@ -139,7 +153,7 @@ D5 adds digital signatures to the existing hybrid encryption system to verify th
 - **Signed Data:** Metadata, recipients, nonce, ciphertext, authentication tag, and signer ID.
 - **Signer Identification:** SHA-256 fingerprint of the Ed25519 public key.
 - **Signing Process:** The canonical payload is hashed with SHA-256 and the digest is signed using Ed25519, which also uses SHA-512 internally. 
-(Note: This describes the historical v1 behavior. The current v2 implementation signs the canonical payload directly with Ed25519 without a pre-hash, as detailed in Section 10.2).
+(Note: This describes the historical v1 behavior. The current v2 implementation signs the canonical payload directly with Ed25519 without a pre-hash, as detailed in Section 10.3).
 
 ### Encryption & Verification Workflow
 
@@ -316,68 +330,79 @@ For implementation details, see [`Documentacion/D6_Backup_Lifecycle.md`](Documen
 
 ### Prerequisites
 
-- **Python 3.10+**
-- `venv` (included with most Python installations)
-- Core dependencies in [`requirements.txt`](requirements.txt): `cryptography`, `eciespy`, `coincurve`, and `pytest`. **For the desktop interface**, install the additional dependencies from [`requirements-desktop.txt`](requirements-desktop.txt) (including PySide6).
+- **Python 3.10 or newer**, including `pip`. The final Windows integration test was run with **Python 3.11**.
+- **Git** to clone the source repository (or download and extract the repository ZIP).
+- **Windows + PowerShell** for the verified walkthrough below. The PySide6 interface also has Python source code usable on other platforms, but their OS-specific setup was not covered by the final Windows validation.
+- Internet access during installation to download Python packages. No external database, cloud account, or server is needed to run the local demonstration.
 
-### Installation
+The desktop dependencies are declared in [`requirements-desktop.txt`](requirements-desktop.txt): it installs the core [`requirements.txt`](requirements.txt) packages and **PySide6** for the user interface. Other development and testing dependencies are installed automatically by the same requirements file; no separate manual package installation is needed.
 
-**1. Clone the repository**
+### Installation — Windows (PowerShell)
 
-```bash
-git clone https://github.com/Donapolo/Cripto-Team-1-Group-2.git
-cd Cripto-Team-1-Group-2
-```
-
-To work with the current integrated deliverable branch:
-
-```bash
-git switch Iterartion1
-```
-
-**2. Create a virtual environment**
-
-```bash
-python -m venv venv
-```
-
-**3. Activate the virtual environment**
-
-Windows (PowerShell):
+**1. Download the final project from `main`.** If you already have the repository, open PowerShell in its root directory and skip the clone step.
 
 ```powershell
-.\venv\Scripts\Activate.ps1
+git clone https://github.com/Donapolo/Cripto-Team-1-Group-2.git
+cd Cripto-Team-1-Group-2
+git switch main
 ```
 
-Linux / macOS:
+> If you downloaded the project as a ZIP instead of cloning it, open PowerShell in the extracted repository root. Git commands are not required for a ZIP download.
 
-```bash
-source venv/bin/activate
+**2. Verify Python is available.**
+
+```powershell
+python --version
 ```
 
-**4. Install dependencies**
+**3. Install and check the desktop and cryptographic dependencies.**
 
-```bash
-python -m pip install -r requirements.txt
-```
-
-**5. Install the desktop interface dependencies (for GUI use)**
-
-```bash
+```powershell
 python -m pip install -r requirements-desktop.txt
+python -m pip check
 ```
 
-### Running the Desktop Application
+A successful dependency check prints `No broken requirements found.` No PowerShell script activation or execution-policy change is required for these commands.
 
-From the repository root, run:
+### Run Secure Document Vault (Desktop Application)
 
-```bash
+Once the dependencies are installed, **run the application from the repository root**:
+
+```powershell
 python -m desktop
 ```
 
-In the application: use **Settings** to choose the local vault directory; unlock or initialize the vault in **Security & Recovery**; create Alice and Bob (each receives an Ed25519 signing key pair and an X25519 access key pair); then use **Protect a File** and **Open a Protected File**. The protected output is a signed JSON container; the recovered document is written to a separate filename without overwriting an existing file.
+This opens the **PySide6 desktop application directly from Python**. It does not use or require a packaged `SecureDocumentVault.exe` file. Run the command from the **repository root**, not from `desktop/` or `src/`. The same Python installation must be used for installing dependencies and running the app.
 
-For an optional Windows executable build, the repository includes `packaging/build_windows.ps1` (PyInstaller). Build and validate the resulting executable in your own Windows environment; a successful Python test suite does not by itself verify packaging.
+### Running the Desktop Application — Guided Example
+
+1. **Choose the local vault location.** On first run, the application guides you through setup. Use **Settings** to select a vault folder if you do not want the default location (`~/.secure-document-vault`). This is where local registry and encrypted key files will live.
+2. **Create or unlock the vault.** Open **Security & Recovery**. For a new vault, choose **Create profile** and set the **registry password** when prompted. For an existing vault, use **Unlock vault** and enter the registry password.
+3. **Create test profiles.** Create **alice** and **bob**. Each new profile automatically receives two key pairs: **Ed25519** for signatures and **X25519** for opening shared documents. Each profile also has a password protecting its encrypted private-key files; this is distinct from the registry password.
+4. **Protect a document.** From **Home**, select **Protect a File**. Browse to a test file, select **alice** as the owner, choose **bob** under **Share with**, select a new JSON output destination, and click **Protect File**. The application encrypts the file, wraps its DEK for the allowed identities, and signs the resulting container.
+5. **Recover the document.** Select **Open a Protected File**, browse to the JSON container, choose **bob**, and select a new output filename. Click **Verify and Open File**. The application checks the signature and authorization before releasing the decrypted output; enter the appropriate key password when asked.
+6. **Lock the vault when finished.** Return to **Security & Recovery** and use **Lock** to clear the active authenticated session and guided profile choices.
+
+**Important:** Output files are not silently overwritten. Choose a fresh filename for the protected JSON file and for the recovered document. Use non-sensitive sample files and test-only passwords during class demonstrations.
+
+**Optional integrity check (Windows PowerShell):** compare the original and recovered file hashes after a successful roundtrip, substituting the real paths:
+
+```powershell
+Get-FileHash -Algorithm SHA256 -Path "C:\path\to\original.pdf"
+Get-FileHash -Algorithm SHA256 -Path "C:\path\to\recovered.pdf"
+```
+
+Matching SHA-256 digests demonstrate byte-for-byte recovery for the tested files; they do not constitute a security proof of the system.
+
+### Troubleshooting — Desktop Setup
+
+| Symptom | What to check |
+|---|---|
+| `No module named PySide6` or missing `cryptography` | Run `python -m pip install -r requirements-desktop.txt` and `python -m desktop` from the repository root so both commands use the same Python installation. |
+| PowerShell blocks `Activate.ps1` | No activation script is required for the commands shown here. Use the `python -m ...` commands above. |
+| No profiles are available in Protect/Open | Confirm the vault folder in **Settings**, unlock it in **Security & Recovery**, and create the profiles first. |
+| Wrong-password or authentication error | Distinguish the registry password from a profile's private-key password; confirm the correct key is selected. |
+| File already exists at the chosen destination | Use **Save As...** and select a different filename; the application refuses silent overwrites. |
 
 ### Command-Line Interface
 
@@ -393,7 +418,13 @@ Passwords are requested interactively rather than supplied as arguments. **Known
 
 ### Running the Tests
 
-From the repository root:
+From the repository root, run the entire test suite with the same Python installation used for desktop execution:
+
+```powershell
+python -m pytest -q
+```
+
+To run focused historical and desktop tests, the following commands are also available:
 
 ```bash
 # Run every test from D2 through D6
@@ -418,11 +449,13 @@ python -m pytest -v tests/test_d6_integration.py
 python -m pytest -v tests/test_pr41_regressions.py tests/test_guided_v2_desktop.py
 ```
 
-These tests exercise private-key access, authenticated sharing, v1 compatibility, v2 document roundtrips, and rejection cases. For an interactive demonstration, launch `python -m desktop` and use two test profiles in the guided Protect/Open flow.
+These tests exercise private-key access, authenticated sharing, v1 compatibility, v2 document roundtrips, and rejection cases. For an interactive demonstration, run `python -m desktop` and use two test profiles in the guided Protect/Open flow.
 
 ---
 
 ## 8. Project Structure
+
+The desktop application is a **user-interface layer** over the service and cryptographic modules; secrets are not stored in the shared `DesktopContext`. Relevant source paths in the integrated repository:
 
 ```text
 Cripto-Team-1-Group-2/
@@ -430,40 +463,47 @@ Cripto-Team-1-Group-2/
 ├── requirements.txt
 ├── requirements-desktop.txt
 ├── pytest.ini
-├── packaging/build_windows.ps1
-├── desktop/                       # Current PySide6 application
-│   ├── app.py                     # Desktop startup
-│   ├── ui/views/                  # Home, Protect, Open, Security & Recovery
-│   ├── guided_operations.py       # Guided Protect/Open preflight
-│   └── workers/crypto_worker.py   # Background cryptographic worker
+├── desktop/
+│   ├── __main__.py                 # Entry point: python -m desktop
+│   ├── app.py                      # QApplication and main window initialization
+│   ├── context.py                  # Shared, non-secret desktop state and vault folder
+│   ├── guided_operations.py        # Guided Protect/Open validation
+│   ├── ui/
+│   │   ├── main_window.py          # Navigation and page integration
+│   │   └── views/
+│   │       ├── onboarding_view.py  # First-run guidance
+│   │       ├── home_view.py        # Three guided actions
+│   │       ├── protect_view.py     # Protect a File wizard
+│   │       ├── open_view.py        # Open a Protected File wizard
+│   │       ├── keys_view.py        # Security & Recovery
+│   │       └── settings_view.py    # Local vault folder configuration
+│   └── workers/
+│       └── crypto_worker.py        # Background cryptographic operations
 ├── src/
-│   ├── cli.py                     # Command-line interface
-│   ├── services/                  # KeyService, VaultService, SignatureService
+│   ├── cli.py                      # Optional command-line interface
+│   ├── services/                  # KeyService, VaultService and SignatureService
 │   └── crypto/
-│       ├── aad_builder.py           # Canonical metadata, AAD and signing payload
-│       ├── vault_encryption.py      # D2 symmetric AES-GCM encryption
+│       ├── aad_builder.py          # Canonical metadata and v1 AAD
+│       ├── vault_encryption.py     # D2 symmetric AES-GCM encryption
 │       ├── x25519_envelope.py      # Current v2 recipient DEK wrapping
-│       ├── key_manager.py           # ECIES keys and D6 keystore integration
-│       ├── hybrid_vault.py          # D3/D5 vault and D6 password-based access
-│       ├── signature_manager.py     # D5 Ed25519 signatures
-│       ├── secure_keystore.py       # D6 password-encrypted private keys
-│       ├── key_backup.py            # D6 backup and restoration
-│       └── key_lifecycle.py        # D6 registry, rotation and revocation
+│       ├── key_manager.py          # Legacy ECIES and keystore integration
+│       ├── hybrid_vault.py         # Signed hybrid v1/v2 containers
+│       ├── signature_manager.py    # Ed25519 signature support
+│       ├── secure_keystore.py      # Encrypted private-key storage
+│       ├── key_backup.py           # Backup and recovery
+│       └── key_lifecycle.py        # Registry, rotation and revocation
 ├── tests/
-│   ├── test_secure_keystore.py
-│   ├── test_d6_access.py
-│   ├── test_key_backup.py
-│   ├── test_key_lifecycle.py
 │   ├── test_d6_integration.py
-│   ├── test_guided_v2_desktop.py   # Guided end-to-end v2 UI
+│   ├── test_guided_v2_desktop.py
+│   ├── test_desktop_ux_flow.py
 │   ├── test_guided_completion_feedback.py
-│   └── ...                         # Legacy and current regression tests
+│   └── ...                         # Cryptographic and regression tests
 └── Documentacion/
-    ├── arquitecture.png
+    ├── arquitecture.png           # Original architecture diagram (unchanged)
     ├── README.md
     ├── READMED5.md
     ├── D6_Backup_Lifecycle.md
-    └── ...                         # Assignment PDFs and design evidence
+    └── ...                         # Deliverable documentation
 ```
 
 ## 9. Team Contributions
@@ -473,17 +513,29 @@ Cripto-Team-1-Group-2/
 | **Jonathan Uriel González Fernández** (`jonathanGF`) | Scrypt/AES-GCM private-key keystore and validation tests. |
 | **Jesús Eduardo Paz Rosas** (`JeedPR`) | Integration of keystore access with the ECIES key manager and signed hybrid vault; access-control tests. |
 | **Yukioayax Canek Gabriel Hernández** (`YukiGab`) | Encrypted backup/restore, key lifecycle and registry integrity, and related tests. |
-| **Armando Vázquez Apolonio** (`Donapolo`) | D6 acceptance/integration tests and executable demonstration. |
+| **Armando Vázquez Apolonio** (`Donapolo`) | D6 acceptance/integration tests and live desktop demonstration. |
 
 **Post-D6 desktop / 25519 integration:** Jonathan contributed the v2 X25519 service and legacy recovery checks; Yuki updated the two-pair profile policy and key-management UI; Jesús strengthened Ed25519 verification and D6 policy tests; Armando integrated guided Protect/Open UX and its regression tests.
 
 **Documentation is a shared responsibility of the entire team.** Each member contributes to the design and security discussion for their implementation.
 
+**Desktop integration and verification (Armando):** Implemented the guided Home/Protect/Open interface, input and recipient validation, integration with the backend `VaultService` via the desktop crypto worker, completion and overwrite feedback, and desktop regression coverage. The original cryptographic algorithms, key services, and security-policy contributions of other team members remain documented above.
+
 ---
 
 ## 10. Final Security Documentation
 
-### 10.1 Threat model summary (D1)
+### 10.1 Application scope and trust boundary
+
+Secure Document Vault is a **local-first educational desktop application**. The PySide6 interface orchestrates profile creation and the guided Protect/Open actions through backend services; the services apply the current signing, encryption, key-access and registry policies. The application writes encrypted JSON containers and encrypted keystores to local storage. A container may be copied to a recipient or stored in an untrusted location **after** protection.
+
+**Within the assumed trusted boundary:** The user's computer while an operation is performed, the local Python process, the operating system random-number generator, the cryptographic libraries, trusted user-to-public-key associations and passwords supplied by authorized users. **Outside this boundary:** The disk location or transmission channel carrying a protected container, and anyone able to read or modify its serialized bytes. An actively compromised host can observe passwords or plaintext and is not defeated by file-at-rest encryption.
+
+The guided UI reduces common misuse (missing inputs, duplicate/self recipient selection, invalid container selection and accidental output overwrites), but it is **not** a substitute for signature verification, AEAD checks, registry policy or safe output handling performed by the backend. The documented classroom execution method is the source application (`python -m desktop`).
+
+**Evidence:** `desktop/app.py`, `desktop/context.py`, `desktop/ui/views/protect_view.py`, `desktop/ui/views/open_view.py`, `desktop/workers/crypto_worker.py`, `src/services/vault_service.py`.
+
+### 10.2 Threat model summary (D1)
 
 | Asset | Plausible adversary/action | Security objective and implemented boundary |
 |---|---|---|
@@ -498,7 +550,7 @@ Cripto-Team-1-Group-2/
 
 **Outside the implemented guarantee:** A compromised OS/session, weak passwords, destructive deletion of storage, long-term key secrecy after exfiltration, independent public-key certification, global replay prevention and strong anti-rollback protection.
 
-### 10.2 Cryptographic design decisions (D2, D3 and D5)
+### 10.3 Cryptographic design decisions (D2, D3 and D5)
 
 | Control | Design | Why it is used |
 |---|---|---|
@@ -521,11 +573,11 @@ Cripto-Team-1-Group-2/
 
 **Evidence:** `src/crypto/hybrid_vault.py`, `src/crypto/x25519_envelope.py`, `src/crypto/signature_manager.py`, `src/services/vault_service.py`.
 
-### 10.3 Canonicalization strategy
+### 10.4 Canonicalization strategy
 
 Canonicalization is the procedure for making the same structured security information correspond to the **same byte sequence** before it is authenticated or signed. Without it, innocuous JSON differences (whitespace, object key order) could produce inconsistent integrity checks; conversely, undefined fields might be interpreted differently by separate components.
 
-#### 10.3.1 Current v2 document container
+#### 10.4.1 Current v2 document container
 
 In `src/crypto/hybrid_vault.py`, `_canonical_json_bytes` uses:
 
@@ -541,11 +593,11 @@ Object keys are sorted lexicographically; insignificant spaces are omitted; Pyth
 
 The container is stored as JSON with binary data represented by hexadecimal strings. The application computes the signature over the **canonical selected fields**, not over the literal indentation or textual byte sequence of the entire saved JSON file.
 
-#### 10.3.2 Historical v1 convention
+#### 10.4.2 Historical v1 convention
 
 `src/crypto/aad_builder.py` uses `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)` with `vault-d3-aad/v1\x00` for AAD and `vault-d5-signature/v1\x00` for signing. Its validator requires lowercase canonical hexadecimal for several v1 fields and exact structural keys. This is not identical to the v2 schema or domain prefixes.
 
-#### 10.3.3 Keystore and lifecycle registry
+#### 10.4.3 Keystore and lifecycle registry
 
 - **Keystore:** `secure_keystore.py` canonicalizes the metadata, Scrypt parameters and salt using sorted, compact JSON, then prefixes the AAD with `vault-d6-keystore/v1\x00`. These fields are authenticated with AES-GCM when the private key is unlocked.
 - **Registry:** `key_lifecycle.py` canonicalizes the unsealed registry data and authenticates it with an HMAC-SHA256 key derived from the registry password. The MAC is separate from the serialized object and is validated on load.
@@ -553,10 +605,10 @@ The container is stored as JSON with binary data represented by hexadecimal stri
 
 **Canonicalization caveat:** Current v2 `validate_v2_container` checks required field presence and algorithm values, but does **not** reject every unexpected top-level field or enforce all nested canonical-hex/type constraints. Those extra fields are not included in the defined signing payload. Code consuming new fields must not treat them as authenticated without extending the signed schema. See finding **F-02**.
 
-### 10.4 Key management strategy (D6)
+### 10.5 Key management strategy (D6)
 
 1. **Generation:** `VaultService.init_user` creates a new X25519 and Ed25519 key pair per profile. New secp256k1 generation is disabled at the service level; legacy keys remain readable for v1 recovery.
-2. **Storage:** Each 32-byte private key is password-encrypted inside a structured keystore. The default Scrypt settings in `secure_keystore.py` are `N=65536` (`2^16`), `r=8`, `p=1`, derived key length 32 bytes, with a 16-byte random salt. AES-256-GCM uses a fresh 12-byte nonce. Parameters and identity metadata are protected as AAD.
+2. **Storage:** Each 32-byte private key is password-encrypted inside a structured keystore. The default Scrypt settings in `secure_keystore.py` are `N=65536` (2^16), `r=8`, `p=1`, derived key length 32 bytes, with a 16-byte random salt. AES-256-GCM uses a fresh 12-byte nonce. Parameters and identity metadata are protected as AAD.
 3. **Access:** A profile password is requested when a private key is needed. A separate `registry_password` authenticates the registry; unlocking the registry does not itself disclose the plaintext private keys.
 4. **Key lifecycle:** Registry records identify key type, owner, status and dates. The policy supports active, retired, expired and revoked key states; rotation replaces active keys while retaining historical access when permitted. Revocation blocks policy-aware use, with narrowly scoped recovery controls where implemented.
 5. **Backup and restore:** Backups contain encrypted keystore objects, not plaintext keys. Restoring must preserve key identity and be authenticated when the key is unlocked. Full-vault backup/restore also protects registry continuity; restore is not a substitute for a strong password.
@@ -566,7 +618,7 @@ The container is stored as JSON with binary data represented by hexadecimal stri
 
 **Evidence:** `src/crypto/secure_keystore.py`, `src/crypto/key_lifecycle.py`, `src/crypto/key_backup.py`, `src/services/key_service.py`, `src/services/vault_service.py`, `Documentacion/D6_Backup_Lifecycle.md`.
 
-### 10.5 Security audit findings — internal review
+### 10.6 Security audit findings — internal review
 
 The following observations are based on a **source-code review of the supplied snapshot plus test and manual-demo evidence**. They should not be described as third-party audit results. “Confirmed” here refers to a code path or a recorded test, not a formal security proof.
 
@@ -583,6 +635,43 @@ The following observations are based on a **source-code review of the supplied s
 
 **Scope and status:** These are documented findings and recommendations, **not assertions that every hardening item has been fixed**. This snapshot has not been independently penetration-tested or certified. Findings F-02 through F-07 should be tracked as technical limitations, follow-up improvements or accepted risks rather than silently marked “passed.”
 
-### 10.6 Known limitations and future audit work
+### 10.7 Verification evidence — desktop and integration
+
+The final Windows verification performed from the repository root reported:
+
+```text
+python -m pip install -r requirements-desktop.txt
+# Dependencies installed successfully
+
+python -m pip check
+No broken requirements found.
+
+python -m pytest -q
+320 passed, 1 skipped in 142.47s (0:02:22)
+```
+
+This is a **recorded test result**, not a claim that the suite was rerun during documentation editing. The skipped test concerns a Windows symlink permission condition; it is not counted as a passing test. The desktop entry point was also exercised with `python -m desktop`.
+
+| Evidence / test | What it demonstrates | Source |
+|---|---|---|
+| Guided Protect → Verify and Open (v2) | The integrated UI can produce and recover a signed v2 container with authorized profiles. | `tests/test_guided_v2_desktop.py` |
+| Modified protected container | Signature tampering is rejected before a private-key password is requested or an output file is created. | `tests/test_guided_v2_desktop.py` |
+| Password cancellation and vault lock | Cancelling the credential prompt does not create output; locking removes the guided authenticated choices. | `tests/test_guided_v2_desktop.py` |
+| Guided workflow input validation | Missing files, invalid JSON, unavailable profiles and unsafe vault-path selection are rejected by the UI. | `tests/test_desktop_ux_flow.py` |
+| Completed-operation feedback | A successful output does not display its own contradictory overwrite warning, while existing output paths still remain protected. | `tests/test_guided_completion_feedback.py` |
+| Manual PDF demonstration | Alice protected a PDF for Bob; Bob recovered it and the original/recovered SHA-256 digests matched. Tampered signatures and wrong passwords were also rejected. | Recorded Windows team demonstration |
+
+**Interpretation:** A passing automated suite plus an identical recovered-file hash supports the demonstrated correctness and regression behavior. It is **not** equivalent to an independent penetration test, a cryptographic proof, or a guarantee of endpoint security. See the internal findings in Section 10.6 and residual limitations in Section 10.8.
+
+### 10.8 Known limitations and future audit work
 
 Before a real-world production release, prioritize strict v2 parsing/extension rules, coordinated version metadata, CLI argument alignment, stronger password and key-provenance policies, rollback resistance, dependency review, and independent testing of hostile inputs and OS-specific behavior. Avoid claiming that no security issues remain simply because the existing test suite passes.
+## 11. Use of AI (Rule 13)
+
+Following rule 13 of the course, the team declares that all members used AI assistants during the project (such as ChatGPT, Claude, Gemini and DeepSeek), in a similar way:
+
+- **As a guide** to understand cryptographic concepts and to write and understand code.
+- **To review** code and documentation, find errors, and get a second opinion.
+- **To study** for the presentations and to prepare the English used in them.
+
+The design decisions were made by the team. All code was tested with the project test suite before each pull request, and pull requests were reviewed by other team members before being merged.
