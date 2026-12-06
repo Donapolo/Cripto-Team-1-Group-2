@@ -1,0 +1,91 @@
+{
+  "keys": {
+    "1b2459e869f38f4fee2c3fd454a9eaa1b4d00e6428fc5b5cb40914b78669a0e1": {
+      "algorithm": "X25519",
+      "changed_at": null,
+      "created_at": "2026-12-06T00:30:26+00:00",
+      "expires_at": "2027-12-06T00:30:26+00:00",
+      "key_id": "1b2459e869f38f4fee2c3fd454a9eaa1b4d00e6428fc5b5cb40914b78669a0e1",
+      "keystore_file": "test_x25519_1b2459e869f38f4f.json",
+      "public_key": "7c7574d4e90862937de0373625bde7df52f2052eb759b7193299d8b9889e6b64",
+      "reason": null,
+      "status": "active",
+      "user_id": "test"
+    },
+    "1ea7978545cf97196fedd0569ae8916a14e916d9a9f995ceb0bef9de308ee8c8": {
+      "algorithm": "Ed25519",
+      "changed_at": null,
+      "created_at": "2026-12-06T00:27:33+00:00",
+      "expires_at": "2027-12-06T00:27:33+00:00",
+      "key_id": "1ea7978545cf97196fedd0569ae8916a14e916d9a9f995ceb0bef9de308ee8c8",
+      "keystore_file": "Alice_ed25519_1ea7978545cf9719.json",
+      "public_key": "fb1c6dab5394229d59811219b4faca92258196d7b7b247a4c120c06afad175be",
+      "reason": null,
+      "status": "active",
+      "user_id": "Alice"
+    },
+    "34c8e3ac6dc47685e1f3f51ff387c4807038466189fed895520c0b9428feeece": {
+      "algorithm": "X25519",
+      "changed_at": "2026-12-06T00:30:26+00:00",
+      "created_at": "2026-12-06T00:29:33+00:00",
+      "expires_at": "2027-12-06T00:29:33+00:00",
+      "key_id": "34c8e3ac6dc47685e1f3f51ff387c4807038466189fed895520c0b9428feeece",
+      "keystore_file": "test_x25519_34c8e3ac6dc47685.json",
+      "public_key": "89050c426b797d4521542db36aa3a30131a89039ce88cbd6049085463dcee21a",
+      "reason": null,
+      "status": "retired",
+      "user_id": "test"
+    },
+    "88d94cf683f05388c9e777b07fd6f71a1ad518ae30e15a8b1791900a8aa2db37": {
+      "algorithm": "X25519",
+      "changed_at": null,
+      "created_at": "2026-12-06T00:27:33+00:00",
+      "expires_at": "2027-12-06T00:27:33+00:00",
+      "key_id": "88d94cf683f05388c9e777b07fd6f71a1ad518ae30e15a8b1791900a8aa2db37",
+      "keystore_file": "Alice_x25519_88d94cf683f05388.json",
+      "public_key": "d472d7a568ca39af7ec363bb96c133b6482ca9a4dd50d36ab99f626d30f74c1a",
+      "reason": null,
+      "status": "active",
+      "user_id": "Alice"
+    },
+    "9b853280157123059fc16f9276a01cea70574b9a68f06378ce568165d9a5b84a": {
+      "algorithm": "Ed25519",
+      "changed_at": "2026-12-06T00:29:49+00:00",
+      "created_at": "2026-12-06T00:29:33+00:00",
+      "expires_at": "2027-12-06T00:29:33+00:00",
+      "key_id": "9b853280157123059fc16f9276a01cea70574b9a68f06378ce568165d9a5b84a",
+      "keystore_file": "test_ed25519_9b85328015712305.json",
+      "public_key": "48abdeb5f03e28dd3a21cb3dae8d12a8769ef428b4f013c9f22f231a950af8e1",
+      "reason": "stolen",
+      "status": "revoked",
+      "user_id": "test"
+    },
+    "ab032aeed8f3f6f668f04a7a8f6c83b114b98885d692b06a2710fcbca4e1bdb1": {
+      "algorithm": "X25519",
+      "changed_at": null,
+      "created_at": "2026-12-06T00:27:43+00:00",
+      "expires_at": "2027-12-06T00:27:43+00:00",
+      "key_id": "ab032aeed8f3f6f668f04a7a8f6c83b114b98885d692b06a2710fcbca4e1bdb1",
+      "keystore_file": "Bob_x25519_ab032aeed8f3f6f6.json",
+      "public_key": "6ef91bce048c6df73ecc806905741b51f0fe1fb2e9ac75c97f3b888d9bd7bf0c",
+      "reason": null,
+      "status": "active",
+      "user_id": "Bob"
+    },
+    "bf3bcb59d9f3e0f5b963b6fe4b2537d988c3848588050d979f533059fb080c39": {
+      "algorithm": "Ed25519",
+      "changed_at": null,
+      "created_at": "2026-12-06T00:27:43+00:00",
+      "expires_at": "2027-12-06T00:27:43+00:00",
+      "key_id": "bf3bcb59d9f3e0f5b963b6fe4b2537d988c3848588050d979f533059fb080c39",
+      "keystore_file": "Bob_ed25519_bf3bcb59d9f3e0f5.json",
+      "public_key": "b9733876d6fa997743bd0d6b8975a7533d8630cfb40b4e776fd7b107223565a2",
+      "reason": null,
+      "status": "active",
+      "user_id": "Bob"
+    }
+  },
+  "mac": "9015fa556abc55d547c1ab69f0229797400c10af20fffc9e4b7608ee399a5c5e",
+  "mac_salt": "d0b368aadeb50722ac4dc5cffdfeadc0",
+  "version": "1.0"
+}
