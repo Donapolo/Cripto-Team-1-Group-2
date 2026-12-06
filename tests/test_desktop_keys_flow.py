@@ -1,4 +1,4 @@
-"""Yuki - Desktop 'My Keys' flow: key states, backups and cancellation.
+"""Yuki - Desktop 'Security & Recovery' flow: profiles, key states, backups and cancellation.
 
 Service tests run everywhere. Qt tests need PySide6 (run offscreen) and use a
 fake dialog helper, so no real window waits for a click.
@@ -28,8 +28,8 @@ def _entry(service, user, algorithm, status):
 def test_service_full_backup_keeps_states_after_restore(tmp_path):
     service = VaultService(tmp_path / "vault", REG_PW)
     service.init_user("alice", KEY_PW)
-    old = _entry(service, "alice", "secp256k1", "active")
-    service.rotate("alice", "secp256k1", KEY_PW)
+    old = _entry(service, "alice", "X25519", "active")
+    service.rotate("alice", "X25519", KEY_PW)
     signer = _entry(service, "alice", "Ed25519", "active")
     service.revoke(signer["key_id"], "laptop stolen")
     summary = service.create_vault_backup(tmp_path / "backup")
@@ -44,9 +44,9 @@ def test_service_full_backup_keeps_states_after_restore(tmp_path):
 
 def test_retired_key_cannot_be_used_for_new_operations(tmp_path):
     service = VaultService(tmp_path / "vault", REG_PW)
-    service.init_user("alice", KEY_PW, algorithm="secp256k1")
-    old = _entry(service, "alice", "secp256k1", "active")
-    service.rotate("alice", "secp256k1", KEY_PW)
+    service.init_user("alice", KEY_PW, algorithm="X25519")
+    old = _entry(service, "alice", "X25519", "active")
+    service.rotate("alice", "X25519", KEY_PW)
     registry = service.registry()
     with pytest.raises(KeyLifecycleError):
         check_key_usable(registry, old["key_id"], "encrypt_to")
@@ -110,10 +110,12 @@ def _table_text(view):
                     for r in range(view.table.rowCount()) for c in range(5))
 
 
-def _create_alice(view, algorithm="both"):
-    view.ask = FakeAsker(password=[REG_PW, KEY_PW], text=["alice"], item=[algorithm])
+def _create_alice(view, algorithm=None):
+    """The view no longer asks for an algorithm: the profile gets every key it needs."""
+    view.ask = FakeAsker(password=[REG_PW, KEY_PW], text=["alice"])
     view.on_create_profile()
     assert view.unlocked
+    assert not any(kind == "item" for kind, _ in view.ask.asked)
 
 
 def test_password_dialog_hides_and_validates(qt):
@@ -140,14 +142,16 @@ def test_cancelled_key_password_stops_the_operation(qt, monkeypatch):
     monkeypatch.setattr(pd, "ask_password", lambda *a, **k: None)
     provider = pd.key_password_provider(None)
     with pytest.raises(pd.PasswordCancelled):
-        provider({"user_id": "alice", "algorithm": "secp256k1", "key_id": "ab" * 32})
+        provider({"user_id": "alice", "algorithm": "X25519", "key_id": "ab" * 32})
 
 
 def test_create_rotate_revoke_from_the_view(view):
+    from src.services.key_service import KeyService
     _create_alice(view)
-    assert view.table.rowCount() == 2
+    assert view.table.rowCount() == len(KeyService(view._service.data_dir, REG_PW).required_algorithms())
+    created = len(view._service.list_keys())
     service = view._service
-    enc = _entry(service, "alice", "secp256k1", "active")
+    enc = _entry(service, "alice", "X25519", "active")
     assert enc["key_id"][:16] in _table_text(view)
     assert "private" not in _table_text(view).lower()
 
@@ -155,8 +159,8 @@ def test_create_rotate_revoke_from_the_view(view):
     assert view.select_key(enc["key_id"])
     view.ask = FakeAsker(confirm=[True], password=[KEY_PW])
     view.on_rotate()
-    assert _entry(service, "alice", "secp256k1", "retired")["key_id"] == enc["key_id"]
-    new = _entry(service, "alice", "secp256k1", "active")
+    assert _entry(service, "alice", "X25519", "retired")["key_id"] == enc["key_id"]
+    new = _entry(service, "alice", "X25519", "active")
     with pytest.raises(KeyLifecycleError):
         check_key_usable(service.registry(), enc["key_id"], "encrypt_to")
 
@@ -165,13 +169,13 @@ def test_create_rotate_revoke_from_the_view(view):
     view.ask = FakeAsker(confirm=[True], password=[KEY_PW])
     view.on_rotate()
     assert view.status_badge.text() == "Rejected"
-    assert len(service.list_keys()) == 3
+    assert len(service.list_keys()) == created + 1  # only the one successful rotation
 
     # revoke the new key
     view.select_key(new["key_id"])
     view.ask = FakeAsker(text=["laptop stolen"], confirm=[True])
     view.on_revoke()
-    assert _entry(service, "alice", "secp256k1", "revoked")["key_id"] == new["key_id"]
+    assert _entry(service, "alice", "X25519", "revoked")["key_id"] == new["key_id"]
     assert KEY_PW not in view.log.toPlainText() and REG_PW not in view.log.toPlainText()
 
 
@@ -236,7 +240,7 @@ def test_wrong_registry_password_keeps_the_view_locked(view, tmp_path):
 
 
 def test_single_keystore_backup_and_restore(view, tmp_path):
-    _create_alice(view, algorithm="secp256k1")
+    _create_alice(view, algorithm="X25519")
     service = view._service
     key = service.list_keys()[0]
     keystore = service.keystore_dir / key["keystore_file"]
@@ -384,7 +388,7 @@ def test_buttons_follow_lock_state_and_selection(view):
     assert not any(getattr(view, b).isEnabled() for b in actions)  # locked
     assert view.create_btn.isEnabled() and view.restore_vault_btn.isEnabled()
 
-    _create_alice(view, algorithm="secp256k1")
+    _create_alice(view, algorithm="X25519")
     assert view.backup_vault_btn.isEnabled()
     assert not view.rotate_btn.isEnabled()  # unlocked but nothing selected
     assert not view.revoke_btn.isEnabled()
@@ -400,3 +404,30 @@ def test_buttons_follow_lock_state_and_selection(view):
 
     view.lock()
     assert not any(getattr(view, b).isEnabled() for b in actions)
+
+
+def test_create_profile_prepares_x25519_and_ed25519(view):
+    _create_alice(view)
+    algorithms = {e["algorithm"] for e in view._service.list_keys()}
+    assert {"X25519", "Ed25519"} <= algorithms
+    assert "alice: ready" in view.summary.text()
+    assert KEY_PW not in view.log.toPlainText()
+
+
+def test_advanced_options_are_hidden_until_requested(view):
+    assert view.advanced.isHidden()
+    assert "Create your first profile" in view.summary.text()
+    view.advanced_btn.setChecked(True)
+    assert not view.advanced.isHidden()
+    assert view.advanced_btn.text() == "Hide advanced options"
+    view.advanced_btn.setChecked(False)
+    assert view.advanced.isHidden()
+
+
+def test_summary_flags_a_profile_with_a_revoked_key(view):
+    _create_alice(view)
+    x = _entry(view._service, "alice", "X25519", "active")
+    view.revoke_key(x["key_id"], "laptop stolen")
+    assert "alice: needs attention" in view.summary.text()
+    view.lock()
+    assert "Unlock the vault" in view.summary.text()

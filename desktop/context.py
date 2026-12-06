@@ -18,6 +18,8 @@ class DesktopContext(QObject):
     data_dir_changed = Signal(str)
     vault_lock_requested = Signal()
     crypto_session_changed = Signal(bool)
+    active_profile_changed = Signal(str)
+    profiles_changed = Signal()  # Names only; no shared registry credentials.
 
     def __init__(self, data_dir: str | Path | None = None, parent: QObject | None = None):
         super().__init__(parent)
@@ -31,6 +33,8 @@ class DesktopContext(QObject):
         # operation as if it had been cancelled by the Lock action.
         self._crypto_busy = False
         self._crypto_unlocked = False
+        # Public profile identifier only; no password or key material is stored.
+        self._active_profile = ""
 
     @staticmethod
     def _normalize(value: str | Path) -> Path:
@@ -61,6 +65,16 @@ class DesktopContext(QObject):
             self.crypto_session_changed.emit(unlocked)
 
     @property
+    def active_profile(self) -> str:
+        return self._active_profile
+
+    def select_profile(self, profile: str | None) -> None:
+        profile = str(profile or "").strip()
+        if profile != self._active_profile:
+            self._active_profile = profile
+            self.active_profile_changed.emit(profile)
+
+    @property
     def registry_exists(self) -> bool:
         """Presence only, NOT a claim that registry authentication succeeded."""
         return (self._data_dir / "registry.json").is_file()
@@ -69,7 +83,10 @@ class DesktopContext(QObject):
         new_path = self._normalize(value)
         if new_path == self._data_dir:
             return
+        if self._crypto_busy:
+            raise ValueError("Finish the current file operation before switching vault folders.")
         self._data_dir = new_path
+        self.select_profile(None)
         if self._persist:
             self._settings.setValue("data_dir", str(new_path))
         self.data_dir_changed.emit(str(new_path))

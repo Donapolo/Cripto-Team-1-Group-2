@@ -1,10 +1,10 @@
-"""Non-blocking Qt worker for VaultService encryption and decryption flows."""
+"""Non-blocking Qt worker for VaultService v2 (X25519 + Ed25519) flows."""
 
 from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from PySide6.QtCore import QObject, Signal, Slot
 
@@ -19,17 +19,18 @@ except ImportError:  # pragma: no cover
 
 
 class OperationCancelledError(RuntimeError):
-    """Raised when the user cancels a requested password prompt."""
+    """Raised when the user cancels an operation or password prompt."""
 
 
 class CryptoWorker(QObject):
-    """Executes VaultService encrypt/decrypt operations off the UI thread.
+    """Executes VaultService protect/open (and legacy encrypt/decrypt) off the UI thread.
 
     Password requests are bridged back to the main thread so Qt dialogs never
     run directly inside a worker thread.
     """
 
     password_requested = Signal(dict)
+    progress = Signal(int, str)
     finished = Signal(object)
     error = Signal(str, str)
 
@@ -43,7 +44,7 @@ class CryptoWorker(QObject):
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
-        if operation not in {"encrypt", "decrypt"}:
+        if operation not in {"protect", "open", "encrypt", "decrypt"}:
             raise ValueError(f"Unsupported crypto operation: {operation!r}")
 
         self._vault_service = vault_service
@@ -58,12 +59,17 @@ class CryptoWorker(QObject):
         self._cancelled = False
 
     def cancel(self) -> None:
-        """Request cancellation of a pending password wait."""
+        """Request cancellation of the operation or pending password wait."""
         with self._lock:
             self._cancelled = True
             self._password_cancelled = True
             self._pending_password = None
         self._password_event.set()
+
+    def _check_cancelled(self) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise OperationCancelledError("Operation cancelled by user.")
 
     @Slot(str)
     def submit_password(self, password: str) -> None:
@@ -83,6 +89,8 @@ class CryptoWorker(QObject):
 
     def _provide_password(self, key_entry: dict) -> str:
         """PasswordProvider passed to VaultService."""
+        self._check_cancelled()
+
         if self._password_callback is not None:
             return self._password_callback(key_entry)
 
@@ -110,11 +118,19 @@ class CryptoWorker(QObject):
     def run(self) -> None:
         """Execute the configured VaultService operation and emit outcome signals."""
         try:
-            if self._operation == "encrypt":
-                result_path = self._run_encrypt()
+            self._check_cancelled()
+            if self._operation == "protect":
+                result: Any = self._run_protect()
+            elif self._operation == "open":
+                result = self._run_open()
+            elif self._operation == "encrypt":
+                result = self._run_encrypt()
             else:
-                result_path = self._run_decrypt()
-            self.finished.emit(result_path)
+                result = self._run_decrypt()
+
+            self._check_cancelled()
+            self.progress.emit(100, "Done.")
+            self.finished.emit(result)
         except OperationCancelledError as exc:
             self.error.emit("cancelled", str(exc) or "Operation cancelled.")
         except FileExistsError as exc:
@@ -132,31 +148,64 @@ class CryptoWorker(QObject):
         except Exception as exc:  # pragma: no cover
             self.error.emit("unexpected_error", f"Unexpected error: {exc}")
 
-    def _run_encrypt(self) -> Path:
-        source = Path(self._params["source"])
-        output = Path(self._params["output"])
-        signer_user = str(self._params["signer_user"])
-        raw_recipients = self._params.get("recipients") or []
-        recipients: list[str] = (
-            list(raw_recipients)
-            if isinstance(raw_recipients, Iterable) and not isinstance(raw_recipients, (str, bytes))
-            else []
+    def _extract_recipients(self) -> list[str]:
+        raw = self._params.get("recipient_profiles", self._params.get("recipients")) or []
+        if isinstance(raw, Iterable) and not isinstance(raw, (str, bytes)):
+            return [str(r) for r in raw]
+        return []
+
+    def _run_protect(self) -> dict:
+        self.progress.emit(10, "Preparing file protection...")
+        input_path = Path(
+            self._params["input_path"] if "input_path" in self._params else self._params["source"]
         )
-        return self._vault_service.encrypt_file(
-            source=source,
-            output=output,
-            signer_user=signer_user,
-            recipients=recipients,
+        output_path = Path(
+            self._params["output_path"] if "output_path" in self._params else self._params["output"]
+        )
+        signer_profile = str(
+            self._params["signer_profile"]
+            if "signer_profile" in self._params
+            else self._params["signer_user"]
+        )
+        recipient_profiles = self._extract_recipients()
+
+        self.progress.emit(40, "Encrypting and signing document...")
+        return self._vault_service.protect_file(
+            input_path=input_path,
+            signer_profile=signer_profile,
+            recipient_profiles=recipient_profiles,
+            output_path=output_path,
             password_provider=self._provide_password,
         )
 
-    def _run_decrypt(self) -> Path:
-        source = Path(self._params["source"])
-        output = Path(self._params["output"])
-        user_id = str(self._params["user_id"])
-        return self._vault_service.decrypt_file(
-            source=source,
-            output=output,
-            user_id=user_id,
+    def _run_open(self) -> dict:
+        self.progress.emit(10, "Verifying document signature...")
+        container_path = Path(
+            self._params["container_path"]
+            if "container_path" in self._params
+            else self._params["source"]
+        )
+        output_path = Path(
+            self._params["output_path"] if "output_path" in self._params else self._params["output"]
+        )
+        recipient_profile = str(
+            self._params["recipient_profile"]
+            if "recipient_profile" in self._params
+            else self._params["user_id"]
+        )
+
+        self.progress.emit(40, "Decrypting document...")
+        return self._vault_service.open_file(
+            container_path=container_path,
+            recipient_profile=recipient_profile,
+            output_path=output_path,
             password_provider=self._provide_password,
         )
+
+    def _run_encrypt(self) -> Path:
+        result = self._run_protect()
+        return Path(result["output_path"])
+
+    def _run_decrypt(self) -> Path:
+        result = self._run_open()
+        return Path(result["output_path"])

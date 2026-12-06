@@ -1,4 +1,8 @@
-"""My Keys view (Yuki): identities, key status, rotation, revocation and backups.
+"""Security & Recovery view (Yuki): profiles, vault backups and advanced key options.
+
+Create profile prepares every key the profile needs (KeyService); the user never
+picks an algorithm. Key IDs, rotation, revocation and single keystores stay under
+"Advanced options".
 
 The view never implements cryptography: every operation goes through VaultService.
 It never displays private keys. The VaultService held while unlocked retains
@@ -23,8 +27,8 @@ from PySide6.QtWidgets import (
 from desktop.context import DesktopContext
 from desktop.ui.dialogs.password_dialog import ask_password
 from desktop.ui.theme import named
+from src.services.key_service import KeyService
 
-ALGORITHMS = ["both", "secp256k1", "Ed25519"]
 COLUMNS = ["User", "Algorithm", "Key ID", "Status", "Expires"]
 # The shared theme has no :disabled style, so disabled buttons looked active.
 # Only this view gets it; the team theme is not modified.
@@ -117,7 +121,7 @@ class KeysView(QWidget):
         layout.setSpacing(12)
 
         top = QHBoxLayout()
-        title = named(QLabel("My Keys"), "SectionTitle")
+        title = named(QLabel("Security & Recovery"), "SectionTitle")
         top.addWidget(title)
         top.addStretch()
         self.lock_state = named(QLabel("Locked"), "MutedText")
@@ -130,10 +134,41 @@ class KeysView(QWidget):
 
         note = named(QLabel(
             "Private keys are never shown. Registry credentials remain in process "
-            "memory while a module is unlocked. Lock releases cached services "
-            "in My Keys and Encrypt / Decrypt; keystore passwords are requested as needed."), "MutedText")
+            "memory while the vault is unlocked. Lock releases them in every module; "
+            "keystore passwords are requested as needed."), "MutedText")
         note.setWordWrap(True)
         layout.addWidget(note)
+
+        key_info = named(QLabel(
+            "New profiles contain 2 key pairs: one for signing and one for "
+            "opening protected files. Existing legacy keys remain available "
+            "under Advanced options for older documents."
+        ), "MutedText")
+        key_info.setWordWrap(True)
+        layout.addWidget(key_info)
+
+        self.summary = named(QLabel(), "SectionTitle")
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+
+        main = named(QFrame(), "InfoPanel")
+        row = QHBoxLayout(main)
+        row.setContentsMargins(16, 14, 16, 14)
+        self.create_btn = self._button("Create profile", self.on_create_profile, primary=True)
+        self.backup_vault_btn = self._button("Back up vault", self.on_backup_vault)
+        self.restore_vault_btn = self._button("Restore vault", self.on_restore_vault)
+        for button in (self.create_btn, self.backup_vault_btn, self.restore_vault_btn):
+            row.addWidget(button)
+        layout.addWidget(main)
+
+        self.advanced_btn = QPushButton("Show advanced options")
+        self.advanced_btn.setObjectName("SecondaryButton")
+        self.advanced_btn.setCheckable(True)
+        self.advanced_btn.toggled.connect(self._toggle_advanced)
+        layout.addWidget(self.advanced_btn)
+        self.advanced = QWidget()
+        adv = QVBoxLayout(self.advanced)
+        adv.setContentsMargins(0, 0, 0, 0)
 
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -143,25 +178,22 @@ class KeysView(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.itemSelectionChanged.connect(self._update_buttons)
-        layout.addWidget(self.table, 1)
+        adv.addWidget(self.table, 1)
 
         panel = named(QFrame(), "InfoPanel")
         grid = QGridLayout(panel)
         grid.setContentsMargins(16, 14, 16, 14)
         grid.setSpacing(8)
-        self.create_btn = self._button("Create profile", self.on_create_profile, primary=True)
         self.rotate_btn = self._button("Rotate selected key", self.on_rotate)
         self.revoke_btn = self._button("Revoke selected key", self.on_revoke)
         self.backup_key_btn = self._button("Back up selected keystore", self.on_backup_key)
         self.restore_key_btn = self._button("Restore selected keystore", self.on_restore_key)
-        self.backup_vault_btn = self._button("Full backup (registry + keystores)",
-                                             self.on_backup_vault)
-        self.restore_vault_btn = self._button("Restore full backup", self.on_restore_vault)
-        for i, button in enumerate([self.create_btn, self.rotate_btn, self.revoke_btn,
-                                    self.backup_key_btn, self.restore_key_btn,
-                                    self.backup_vault_btn, self.restore_vault_btn]):
-            grid.addWidget(button, i // 3, i % 3)
-        layout.addWidget(panel)
+        for i, button in enumerate([self.rotate_btn, self.revoke_btn,
+                                    self.backup_key_btn, self.restore_key_btn]):
+            grid.addWidget(button, i // 2, i % 2)
+        adv.addWidget(panel)
+        self.advanced.setVisible(False)
+        layout.addWidget(self.advanced, 1)
 
         self.status_badge = QLabel("Ready")
         self.status_badge.setStyleSheet("font-weight: 600;")
@@ -170,6 +202,10 @@ class KeysView(QWidget):
         self.log.setReadOnly(True)
         self.log.setMaximumHeight(110)
         layout.addWidget(self.log)
+
+    def _toggle_advanced(self, checked: bool) -> None:
+        self.advanced.setVisible(checked)
+        self.advanced_btn.setText("Hide advanced options" if checked else "Show advanced options")
 
     def _button(self, text: str, slot: Callable, *, primary: bool = False) -> QPushButton:
         button = QPushButton(text)
@@ -237,6 +273,7 @@ class KeysView(QWidget):
                     item.setBackground(QBrush(QColor(STATUS_COLORS.get(status, "#334253"))))
                 item.setData(Qt.ItemDataRole.UserRole, entry.get("key_id", ""))
                 self.table.setItem(row, col, item)
+        self.summary.setText(self._summary_text())
         crypto_unlocked = self.context is not None and self.context.crypto_unlocked
         if self._service is None:
             self.lock_state.setText(
@@ -249,6 +286,20 @@ class KeysView(QWidget):
         self.unlock_btn.setEnabled(self._service is None)
         self.lock_btn.setEnabled(self._service is not None or crypto_unlocked)
         self._update_buttons()
+
+    def _summary_text(self) -> str:
+        if self._service is None:
+            return ("Unlock the vault to see your profiles." if self._registry_exists()
+                    else "No vault yet. Create your first profile to start.")
+        users = sorted({e.get("user_id", "") for e in self._entries})
+        if not users:
+            return "No profiles yet."
+        ready = []
+        for user in users:
+            active = {e["algorithm"] for e in self._entries
+                      if e.get("user_id") == user and _display_status(e) == "active"}
+            ready.append(f"{user}: {'ready' if {'X25519', 'Ed25519'} <= active else 'needs attention'}")
+        return "Profiles · " + " · ".join(ready)
 
     def _update_buttons(self) -> None:
         """Enable each action only when it can be used (unlocked + valid selection)."""
@@ -369,24 +420,20 @@ class KeysView(QWidget):
         if user is None:
             self._cancelled("create")
             return
-        algorithm = self.ask.item("Create profile", "Keys to create:", ALGORITHMS)
-        if algorithm is None:
-            self._cancelled("create")
-            return
         password = self.ask.password("Create profile",
                                      f"New password for {user}'s keystores:", confirm=True)
         if password is None:
             self._cancelled("create")
             return
-        self.create_profile(user, algorithm, password, new_service=new_service)
+        self.create_profile(user, password, new_service=new_service)
 
-    def create_profile(self, user_id: str, algorithm: str, password: str, *, new_service=None):
-        """new_service: only for the very first profile of an empty folder."""
+    def create_profile(self, user_id: str, password: str, *, new_service=None):
+        """Creates every key the profile needs. new_service: first profile of an empty folder."""
         if new_service is not None:
             self._service = new_service
         result = self._run(
-            "create", lambda: self._service.init_user(user_id, password, algorithm=algorithm),
-            lambda entries: f"Profile {user_id}: {len(entries)} key(s) created.")
+            "create", lambda: self._keys().initialize_profile(user_id, password),
+            lambda entries: f"Profile {user_id} is ready: {len(entries)} key pair(s) created.")
         if result is None and new_service is not None and not self._registry_exists():
             self._service = None  # first profile failed: stay locked
             self.refresh()
@@ -550,6 +597,10 @@ class KeysView(QWidget):
         return result
 
     # ---------- helpers ----------
+
+    def _keys(self) -> KeyService:
+        """KeyService over the same folder and registry password as the unlocked service."""
+        return KeyService(self._service.data_dir, self._service.registry_password)
 
     def _entry(self, key_id: str) -> Optional[dict]:
         return next((e for e in self._entries if e.get("key_id") == key_id), None)

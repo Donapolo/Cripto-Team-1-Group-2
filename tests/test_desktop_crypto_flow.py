@@ -27,17 +27,14 @@ def qt_app():
 
 @pytest.fixture
 def vault_env(tmp_path):
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
-
     data_dir = tmp_path / "vault_data"
     service = VaultService(data_dir, REGISTRY_PASSWORD)
     service.init_user("sender", KEY_PASSWORD, algorithm="Ed25519")
-    service.init_user("alice", KEY_PASSWORD, algorithm="secp256k1")
-    service.init_user("bob", KEY_PASSWORD, algorithm="secp256k1")
+    service.init_user("alice", KEY_PASSWORD, algorithm="X25519")
+    service.init_user("bob", KEY_PASSWORD, algorithm="X25519")
 
     source_file = tmp_path / "reporte_confidencial.txt"
-    payload = b"Contenido confidencial para prueba de escritorio D6."
+    payload = b"Contenido confidencial para prueba de escritorio v2 X25519."
     source_file.write_bytes(payload)
 
     return {
@@ -76,6 +73,45 @@ def _run_worker_in_thread(qt_app, worker: CryptoWorker):
     return outcomes
 
 
+def test_worker_protect_and_open_v2_roundtrip(qt_app, vault_env):
+    service: VaultService = vault_env["service"]
+    tmp_path: Path = vault_env["tmp_path"]
+    container_path = tmp_path / "out" / "reporte.v2.json"
+    recovered_path = tmp_path / "out" / "reporte_recuperado.txt"
+
+    protect_worker = CryptoWorker(
+        service,
+        "protect",
+        {
+            "input_path": vault_env["source_file"],
+            "output_path": container_path,
+            "signer_profile": "sender",
+            "recipient_profiles": ["alice", "bob"],
+        },
+        password_callback=lambda _entry: KEY_PASSWORD,
+    )
+    protect_out = _run_worker_in_thread(qt_app, protect_worker)
+    assert "error" not in protect_out
+    assert protect_out["result"]["version"] == 2
+    assert Path(protect_out["result"]["output_path"]) == container_path
+    assert container_path.exists()
+
+    open_worker = CryptoWorker(
+        service,
+        "open",
+        {
+            "container_path": container_path,
+            "output_path": recovered_path,
+            "recipient_profile": "alice",
+        },
+        password_callback=lambda _entry: KEY_PASSWORD,
+    )
+    open_out = _run_worker_in_thread(qt_app, open_worker)
+    assert "error" not in open_out
+    assert open_out["result"]["verified"] is True
+    assert recovered_path.read_bytes() == vault_env["payload"]
+
+
 def test_worker_encrypt_and_decrypt_roundtrip(qt_app, vault_env):
     service: VaultService = vault_env["service"]
     tmp_path: Path = vault_env["tmp_path"]
@@ -112,6 +148,29 @@ def test_worker_encrypt_and_decrypt_roundtrip(qt_app, vault_env):
     assert "error" not in dec_out
     assert dec_out["result"] == recovered_path
     assert recovered_path.read_bytes() == vault_env["payload"]
+
+
+def test_worker_cancellation(qt_app, vault_env):
+    service: VaultService = vault_env["service"]
+    tmp_path: Path = vault_env["tmp_path"]
+    out_path = tmp_path / "cancelled.v2.json"
+
+    worker = CryptoWorker(
+        service,
+        "protect",
+        {
+            "input_path": vault_env["source_file"],
+            "output_path": out_path,
+            "signer_profile": "sender",
+            "recipient_profiles": ["alice", "bob"],
+        },
+        password_callback=lambda _entry: KEY_PASSWORD,
+    )
+    worker.cancel()
+    outcome = _run_worker_in_thread(qt_app, worker)
+    assert "error" in outcome
+    assert outcome["error"][0] == "cancelled"
+    assert not out_path.exists()
 
 
 def test_worker_rejects_fewer_than_two_recipients_and_existing_output(qt_app, vault_env):

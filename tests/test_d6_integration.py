@@ -1,8 +1,4 @@
-"""D6 - Acceptance and end-to-end tests 
-
-The five mandatory acceptance cases run with ``cryptography`` alone.
-Real ECIES/hybrid integration requires ``eciespy`` and ``coincurve`` and is
-explicitly skipped when either dependency is unavailable.
+"""D6 - Acceptance and end-to-end tests.
 
 All keys, keystores, backups, and documents created here are disposable test data.
 """
@@ -147,13 +143,12 @@ def test_d6_06_authenticated_registry_rejects_manual_revocation_rollback(tmp_pat
 
 @pytest.fixture
 def hybrid_environment(tmp_path):
-    # This fixture is only requested after a test checks the ECIES dependencies.
     registry_path = tmp_path / "registry.json"
     key_dir = tmp_path / "keystores"
     credentials = {}
     for user, algorithm in (
-        ("alice", "secp256k1"),
-        ("bob", "secp256k1"),
+        ("alice", "X25519"),
+        ("bob", "X25519"),
         ("sender", "Ed25519"),
     ):
         credentials[user] = generate_key(
@@ -180,8 +175,6 @@ def hybrid_environment(tmp_path):
 def test_d6_07_full_hybrid_encryption_backup_restore_and_decryption(
     hybrid_environment, monkeypatch
 ):
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
     from src.crypto.key_lifecycle import decrypt_with_registry, encrypt_with_registry
 
     env = hybrid_environment
@@ -218,8 +211,6 @@ def test_d6_07_full_hybrid_encryption_backup_restore_and_decryption(
 def test_d6_08_revocation_blocks_use_before_asking_password(
     hybrid_environment, monkeypatch
 ):
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
     from src.crypto.key_lifecycle import decrypt_with_registry, encrypt_with_registry
 
     env = hybrid_environment
@@ -255,8 +246,6 @@ def test_d6_08_revocation_blocks_use_before_asking_password(
 def test_d6_09_tampered_signed_container_fails_before_password_prompt(
     hybrid_environment, monkeypatch
 ):
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
     from src.crypto.hybrid_vault import IntegrityError
     from src.crypto.key_lifecycle import decrypt_with_registry, encrypt_with_registry
 
@@ -284,8 +273,6 @@ def test_d6_10_revoked_signing_key_blocked_for_new_and_existing_containers(
     hybrid_environment, monkeypatch
 ):
     """Verify revoked Ed25519 signing keys are blocked for new and existing containers."""
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
     from src.crypto.hybrid_vault import IntegrityError
     from src.crypto.key_lifecycle import decrypt_with_registry, encrypt_with_registry
 
@@ -331,8 +318,6 @@ def test_d6_11_key_rotation_preserves_access_to_previous_documents(
     hybrid_environment, monkeypatch
 ):
     """Verify key rotation keeps historical documents decryptable via retired keystores."""
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
     from src.crypto.key_lifecycle import (
         decrypt_with_registry,
         encrypt_with_registry,
@@ -351,9 +336,9 @@ def test_d6_11_key_rotation_preserves_access_to_previous_documents(
         env["signer_private_key"],
     )
 
-    # Rotate Alice's secp256k1 key so the previous key becomes 'retired'.
+    # Rotate Alice's X25519 key so the previous key becomes 'retired'.
     new_alice_entry = rotate_key(
-        env["registry_path"], "alice", "secp256k1", KEY_PASSWORD, env["keys_dir"],
+        env["registry_path"], "alice", "X25519", KEY_PASSWORD, env["keys_dir"],
         registry_password=REGISTRY_PASSWORD, scrypt_n=FAST_SCRYPT_N,
     )
     assert new_alice_entry["key_id"] != old_alice_key_id
@@ -374,14 +359,8 @@ def test_d6_12_direct_hybrid_vault_encrypt_and_decrypt_with_registry(
     hybrid_environment, monkeypatch
 ):
     """Verify direct calls to hybrid_vault functions enforce registry lifecycle states."""
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
-    from src.crypto.hybrid_vault import (
-        decrypt_hybrid,
-        decrypt_hybrid_with_keystore,
-        encrypt_hybrid,
-    )
-    from src.crypto.key_lifecycle import build_trusted_signers
+    from src.crypto.hybrid_vault import decrypt_hybrid, encrypt_hybrid
+    from src.crypto.key_lifecycle import build_trusted_signers, decrypt_with_registry
 
     env = hybrid_environment
     entries = env["credentials"]
@@ -419,12 +398,11 @@ def test_d6_12_direct_hybrid_vault_encrypt_and_decrypt_with_registry(
         == env["payload"]
     )
     assert (
-        decrypt_hybrid_with_keystore(
+        decrypt_with_registry(
+            env["registry"],
             container,
             "alice",
             alice_ks_path,
-            trusted_signers=trusted_signers,
-            registry=env["registry"],
         )
         == env["payload"]
     )
@@ -434,14 +412,8 @@ def test_d6_13_direct_hybrid_vault_blocks_revoked_recipient_and_signer(
     hybrid_environment, monkeypatch
 ):
     """Verify direct hybrid_vault calls block revoked keys before password prompts."""
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
-    from src.crypto.hybrid_vault import (
-        IntegrityError,
-        decrypt_hybrid_with_keystore,
-        encrypt_hybrid,
-    )
-    from src.crypto.key_lifecycle import build_trusted_signers
+    from src.crypto.hybrid_vault import IntegrityError, encrypt_hybrid
+    from src.crypto.key_lifecycle import decrypt_with_registry
 
     env = hybrid_environment
     entries = env["credentials"]
@@ -449,7 +421,6 @@ def test_d6_13_direct_hybrid_vault_blocks_revoked_recipient_and_signer(
         "alice": entries["alice"]["public_key"],
         "bob": entries["bob"]["public_key"],
     }
-    initial_signers = build_trusted_signers(env["registry"])
 
     container = encrypt_hybrid(
         env["payload"],
@@ -459,7 +430,7 @@ def test_d6_13_direct_hybrid_vault_blocks_revoked_recipient_and_signer(
         registry=env["registry"],
     )
 
-    # Revoke Alice's encryption key and verify direct encrypt_hybrid & decrypt_hybrid_with_keystore fail.
+    # Revoke Alice's encryption key and verify direct encrypt_hybrid & decrypt_with_registry fail.
     revoke_key(
         env["registry_path"],
         entries["alice"]["key_id"],
@@ -484,15 +455,14 @@ def test_d6_13_direct_hybrid_vault_blocks_revoked_recipient_and_signer(
         lambda *_args, **_kwargs: pytest.fail("Password must not be requested for revoked key"),
     )
     with pytest.raises(KeyLifecycleError, match="revoked"):
-        decrypt_hybrid_with_keystore(
+        decrypt_with_registry(
+            reg_after_alice_revoke,
             container,
             "alice",
             alice_ks_path,
-            trusted_signers=initial_signers,
-            registry=reg_after_alice_revoke,
         )
 
-    # Revoke sender's Ed25519 key and verify direct encrypt_hybrid & decrypt_hybrid_with_keystore fail.
+    # Revoke sender's Ed25519 key and verify direct encrypt_hybrid & decrypt_with_registry fail.
     revoke_key(
         env["registry_path"],
         entries["sender"]["key_id"],
@@ -512,24 +482,20 @@ def test_d6_13_direct_hybrid_vault_blocks_revoked_recipient_and_signer(
 
     bob_ks_path = env["keys_dir"] / entries["bob"]["keystore_file"]
     with pytest.raises((KeyLifecycleError, IntegrityError)):
-        decrypt_hybrid_with_keystore(
+        decrypt_with_registry(
+            reg_after_signer_revoke,
             container,
             "bob",
             bob_ks_path,
-            trusted_signers=initial_signers,
-            registry=reg_after_signer_revoke,
         )
+
+
 def test_d6_13_direct_hybrid_vault_blocks_revoked_recipient(
     hybrid_environment, monkeypatch
 ):
     """Verify direct hybrid_vault calls block a revoked recipient key."""
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
-    from src.crypto.hybrid_vault import (
-        decrypt_hybrid_with_keystore,
-        encrypt_hybrid,
-    )
-    from src.crypto.key_lifecycle import build_trusted_signers
+    from src.crypto.hybrid_vault import encrypt_hybrid
+    from src.crypto.key_lifecycle import decrypt_with_registry
 
     env = hybrid_environment
     entries = env["credentials"]
@@ -537,7 +503,6 @@ def test_d6_13_direct_hybrid_vault_blocks_revoked_recipient(
         "alice": entries["alice"]["public_key"],
         "bob": entries["bob"]["public_key"],
     }
-    trusted_signers = build_trusted_signers(env["registry"])
 
     container = encrypt_hybrid(
         env["payload"],
@@ -571,12 +536,11 @@ def test_d6_13_direct_hybrid_vault_blocks_revoked_recipient(
         lambda *_args, **_kwargs: pytest.fail("Password must not be requested for revoked key"),
     )
     with pytest.raises(KeyLifecycleError, match="revoked"):
-        decrypt_hybrid_with_keystore(
+        decrypt_with_registry(
+            updated_registry,
             container,
             "alice",
             alice_ks_path,
-            trusted_signers=trusted_signers,
-            registry=updated_registry,
         )
 
 
@@ -584,14 +548,8 @@ def test_d6_14_direct_hybrid_vault_blocks_revoked_signer(
     hybrid_environment, monkeypatch
 ):
     """Verify direct hybrid_vault calls block a revoked Ed25519 signing key."""
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
-    from src.crypto.hybrid_vault import (
-        IntegrityError,
-        decrypt_hybrid_with_keystore,
-        encrypt_hybrid,
-    )
-    from src.crypto.key_lifecycle import build_trusted_signers
+    from src.crypto.hybrid_vault import IntegrityError, encrypt_hybrid
+    from src.crypto.key_lifecycle import decrypt_with_registry
 
     env = hybrid_environment
     entries = env["credentials"]
@@ -599,7 +557,6 @@ def test_d6_14_direct_hybrid_vault_blocks_revoked_signer(
         "alice": entries["alice"]["public_key"],
         "bob": entries["bob"]["public_key"],
     }
-    initial_signers = build_trusted_signers(env["registry"])
 
     container = encrypt_hybrid(
         env["payload"],
@@ -633,10 +590,9 @@ def test_d6_14_direct_hybrid_vault_blocks_revoked_signer(
         lambda *_args, **_kwargs: pytest.fail("Password must not be requested for revoked signer"),
     )
     with pytest.raises((KeyLifecycleError, IntegrityError)):
-        decrypt_hybrid_with_keystore(
+        decrypt_with_registry(
+            updated_registry,
             container,
             "bob",
             bob_ks_path,
-            trusted_signers=initial_signers,
-            registry=updated_registry,
         )

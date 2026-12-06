@@ -70,6 +70,10 @@ class SettingsView(QWidget):
     def _confirm_change(self, directory: str) -> None:
         if str(self.context.data_dir) == str(self.context._normalize(directory)):
             return
+        if self.context.crypto_busy:
+            QMessageBox.warning(self, "Operation in progress",
+                                "Finish the file operation before switching vault folders.")
+            return
         answer = QMessageBox.question(
             self,
             "Change local data folder",

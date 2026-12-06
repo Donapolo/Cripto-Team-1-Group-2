@@ -198,32 +198,40 @@ def test_cannot_back_up_an_invalid_keystore(tmp_path):
     assert not (tmp_path / "b.json").exists()
 
 
-def test_restored_keystore_works_with_hybrid_decryption(keystore_env, monkeypatch):
-    """Integration: a key recovered from backup opens a real hybrid container."""
-    pytest.importorskip("ecies")
-    pytest.importorskip("coincurve")
-    from src.crypto.hybrid_vault import decrypt_hybrid_with_keystore, encrypt_hybrid
+def test_restored_keystore_works_with_hybrid_decryption(tmp_path):
+    """Integration: a key recovered from backup opens a real hybrid v2 container."""
+    from src.crypto.hybrid_vault import decrypt_hybrid, encrypt_hybrid
+    from src.crypto.key_lifecycle import generate_key_material
     from src.crypto.signature_manager import generate_key_pair as signing_pair
 
-    pair, ks_path, tmp = keystore_env
+    pair = generate_key_material("X25519")
+    bob = generate_key_material("X25519")
+    keystore = create_keystore(
+        pair["private_key"], PASSWORD,
+        algorithm="X25519", key_id=pair["key_id"], user_id="alice", **FAST_KDF,
+    )
+    ks_path = save_keystore(keystore, tmp_path / "alice_x25519_keystore.json")
+
     signer = signing_pair()
     container = encrypt_hybrid(
         file_bytes=b"top secret", filename="doc.txt",
         recipients={
             "alice": pair["public_key"],
-            "bob": ECIESKeyManager.generate_key_pair()["public_key"],
+            "bob": bob["public_key"],
         },
         signing_private_key=signer["private_key"],
     )
-    backup = tmp / "b.json"
+    backup = tmp_path / "b.json"
     create_backup(ks_path, backup)
     ks_path.unlink()  # the original keystore is lost
-    restored = restore_backup(backup, tmp / "recovered.json")
+    restored = restore_backup(backup, tmp_path / "recovered.json")
 
-    monkeypatch.setattr("getpass.getpass", lambda *a, **k: PASSWORD)
-    plaintext = decrypt_hybrid_with_keystore(
-        container, "alice", restored,
+    recovered_private_key = decrypt_private_key(
+        load_keystore(restored), PASSWORD,
+        expected_usage="decryption", expected_key_id=pair["key_id"],
+    )
+    plaintext = decrypt_hybrid(
+        container, "alice", recovered_private_key,
         trusted_signers={signer["signer_id"]: signer["public_key"]},
-        expected_key_id=pair["key_id"],
     )
     assert plaintext == b"top secret"
