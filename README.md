@@ -138,7 +138,8 @@ D5 adds digital signatures to the existing hybrid encryption system to verify th
 - **Container Structure:** Updated to include `signature` and `signer_id`.
 - **Signed Data:** Metadata, recipients, nonce, ciphertext, authentication tag, and signer ID.
 - **Signer Identification:** SHA-256 fingerprint of the Ed25519 public key.
-- **Signing Process:** The canonical payload is hashed with SHA-256 and the digest is signed using Ed25519, which also uses SHA-512 internally.
+- **Signing Process:** The canonical payload is hashed with SHA-256 and the digest is signed using Ed25519, which also uses SHA-512 internally. 
+(Note: This describes the historical v1 behavior. The current v2 implementation signs the canonical payload directly with Ed25519 without a pre-hash, as detailed in Section 10.2).
 
 ### Encryption & Verification Workflow
 
@@ -445,7 +446,7 @@ Cripto-Team-1-Group-2/
 │       ├── hybrid_vault.py          # D3/D5 vault and D6 password-based access
 │       ├── signature_manager.py     # D5 Ed25519 signatures
 │       ├── secure_keystore.py       # D6 password-encrypted private keys
-│       ├── key_backup.py           # D6 backup and restoration
+│       ├── key_backup.py            # D6 backup and restoration
 │       └── key_lifecycle.py        # D6 registry, rotation and revocation
 ├── tests/
 │   ├── test_secure_keystore.py
@@ -481,7 +482,7 @@ Cripto-Team-1-Group-2/
 
 ## 10. Final Security Documentation
 
-### 10.2 Threat model summary (D1)
+### 10.1 Threat model summary (D1)
 
 | Asset | Plausible adversary/action | Security objective and implemented boundary |
 |---|---|---|
@@ -496,7 +497,7 @@ Cripto-Team-1-Group-2/
 
 **Outside the implemented guarantee:** A compromised OS/session, weak passwords, destructive deletion of storage, long-term key secrecy after exfiltration, independent public-key certification, global replay prevention and strong anti-rollback protection.
 
-### 10.3 Cryptographic design decisions (D2, D3 and D5)
+### 10.2 Cryptographic design decisions (D2, D3 and D5)
 
 | Control | Design | Why it is used |
 |---|---|---|
@@ -519,11 +520,11 @@ Cripto-Team-1-Group-2/
 
 **Evidence:** `src/crypto/hybrid_vault.py`, `src/crypto/x25519_envelope.py`, `src/crypto/signature_manager.py`, `src/services/vault_service.py`.
 
-### 10.4 Canonicalization strategy
+### 10.3 Canonicalization strategy
 
 Canonicalization is the procedure for making the same structured security information correspond to the **same byte sequence** before it is authenticated or signed. Without it, innocuous JSON differences (whitespace, object key order) could produce inconsistent integrity checks; conversely, undefined fields might be interpreted differently by separate components.
 
-#### 10.4.1 Current v2 document container
+#### 10.3.1 Current v2 document container
 
 In `src/crypto/hybrid_vault.py`, `_canonical_json_bytes` uses:
 
@@ -539,11 +540,11 @@ Object keys are sorted lexicographically; insignificant spaces are omitted; Pyth
 
 The container is stored as JSON with binary data represented by hexadecimal strings. The application computes the signature over the **canonical selected fields**, not over the literal indentation or textual byte sequence of the entire saved JSON file.
 
-#### 10.4.2 Historical v1 convention
+#### 10.3.2 Historical v1 convention
 
 `src/crypto/aad_builder.py` uses `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)` with `vault-d3-aad/v1\x00` for AAD and `vault-d5-signature/v1\x00` for signing. Its validator requires lowercase canonical hexadecimal for several v1 fields and exact structural keys. This is not identical to the v2 schema or domain prefixes.
 
-#### 10.4.3 Keystore and lifecycle registry
+#### 10.3.3 Keystore and lifecycle registry
 
 - **Keystore:** `secure_keystore.py` canonicalizes the metadata, Scrypt parameters and salt using sorted, compact JSON, then prefixes the AAD with `vault-d6-keystore/v1\x00`. These fields are authenticated with AES-GCM when the private key is unlocked.
 - **Registry:** `key_lifecycle.py` canonicalizes the unsealed registry data and authenticates it with an HMAC-SHA256 key derived from the registry password. The MAC is separate from the serialized object and is validated on load.
@@ -551,10 +552,10 @@ The container is stored as JSON with binary data represented by hexadecimal stri
 
 **Canonicalization caveat:** Current v2 `validate_v2_container` checks required field presence and algorithm values, but does **not** reject every unexpected top-level field or enforce all nested canonical-hex/type constraints. Those extra fields are not included in the defined signing payload. Code consuming new fields must not treat them as authenticated without extending the signed schema. See finding **F-02**.
 
-### 10.5 Key management strategy (D6)
+### 10.4 Key management strategy (D6)
 
 1. **Generation:** `VaultService.init_user` creates a new X25519 and Ed25519 key pair per profile. New secp256k1 generation is disabled at the service level; legacy keys remain readable for v1 recovery.
-2. **Storage:** Each 32-byte private key is password-encrypted inside a structured keystore. The default Scrypt settings in `secure_keystore.py` are `N=65536` (2^16), `r=8`, `p=1`, derived key length 32 bytes, with a 16-byte random salt. AES-256-GCM uses a fresh 12-byte nonce. Parameters and identity metadata are protected as AAD.
+2. **Storage:** Each 32-byte private key is password-encrypted inside a structured keystore. The default Scrypt settings in `secure_keystore.py` are `N=65536` (`2^16`), `r=8`, `p=1`, derived key length 32 bytes, with a 16-byte random salt. AES-256-GCM uses a fresh 12-byte nonce. Parameters and identity metadata are protected as AAD.
 3. **Access:** A profile password is requested when a private key is needed. A separate `registry_password` authenticates the registry; unlocking the registry does not itself disclose the plaintext private keys.
 4. **Key lifecycle:** Registry records identify key type, owner, status and dates. The policy supports active, retired, expired and revoked key states; rotation replaces active keys while retaining historical access when permitted. Revocation blocks policy-aware use, with narrowly scoped recovery controls where implemented.
 5. **Backup and restore:** Backups contain encrypted keystore objects, not plaintext keys. Restoring must preserve key identity and be authenticated when the key is unlocked. Full-vault backup/restore also protects registry continuity; restore is not a substitute for a strong password.
@@ -564,3 +565,23 @@ The container is stored as JSON with binary data represented by hexadecimal stri
 
 **Evidence:** `src/crypto/secure_keystore.py`, `src/crypto/key_lifecycle.py`, `src/crypto/key_backup.py`, `src/services/key_service.py`, `src/services/vault_service.py`, `Documentacion/D6_Backup_Lifecycle.md`.
 
+### 10.5 Security audit findings — internal review
+
+The following observations are based on a **source-code review of the supplied snapshot plus test and manual-demo evidence**. They should not be described as third-party audit results. “Confirmed” here refers to a code path or a recorded test, not a formal security proof.
+
+| ID | Observation | Assessment | Evidence / recommended action |
+|---|---|---|---|
+| F-01 | v2 verifies the Ed25519 signature and registry trust/policy before private-key unlock; AES-GCM authenticates the recovered document | **Implemented control** | `src/services/vault_service.py::open_file`, `src/crypto/hybrid_vault.py::verify_v2_container`; keep regression tests for tampered ciphertext, metadata and signers |
+| F-02 | v2 top-level validator requires known fields but does not reject all extras or fully validate every nested encoding before cryptographic verification | **Hardening opportunity** | `src/crypto/hybrid_vault.py::validate_v2_container`; add strict schema and canonical encoding checks, with negative tests for extra fields and malformed nested values |
+| F-03 | v2 uses top-level `version=2` and X25519, but its `metadata` is built by a helper with inherited v1 version and ECIES wrap labels | **Format consistency issue** | `src/crypto/hybrid_vault.py::encrypt_hybrid` + `src/crypto/aad_builder.py::build_metadata`; adopt explicit v2 metadata in a coordinated format migration with backwards-compatible readers |
+| F-04 | Some CLI `--algorithm` help choices still present legacy secp256k1 options inconsistent with the v2 service restriction | **Usability/documentation issue** | `src/cli.py` vs. `src/services/vault_service.py::init_user`; align the CLI parser and add tests for supported options |
+| F-05 | Registry HMAC protects integrity but not rollback to a previous *valid* registry copy | **Residual threat** | `src/crypto/key_lifecycle.py`; consider trusted monotonic storage or an authenticated external state anchor |
+| F-06 | Password-protected keystores resist direct file disclosure but remain susceptible to offline attacks on weak passwords | **Residual threat** | `src/crypto/secure_keystore.py`; require strong passphrases, restrict backups, and consider user-facing password-strength guidance |
+| F-07 | Local endpoint compromise and already exfiltrated private keys are outside the protection provided by local file encryption and logical revocation | **Residual threat** | D1 boundary and key lifecycle design; document operational compromise response and limits |
+| F-08 | Verified output paths are created exclusively without silently replacing existing files | **Implemented control** | `src/services/vault_service.py::_write_new_file` and `tests/test_guided_completion_feedback.py` |
+
+**Scope and status:** These are documented findings and recommendations, **not assertions that every hardening item has been fixed**. This snapshot has not been independently penetration-tested or certified. Findings F-02 through F-07 should be tracked as technical limitations, follow-up improvements or accepted risks rather than silently marked “passed.”
+
+### 10.6 Known limitations and future audit work
+
+Before a real-world production release, prioritize strict v2 parsing/extension rules, coordinated version metadata, CLI argument alignment, stronger password and key-provenance policies, rollback resistance, dependency review, and independent testing of hostile inputs and OS-specific behavior. Avoid claiming that no security issues remain simply because the existing test suite passes.
